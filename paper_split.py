@@ -96,18 +96,21 @@ def page_blanks(page):
     return out
 
 
-def page_rows(page):
+def page_rows(page, anchor_bottom=False):
     """把一页拆成「行」：每行 = 按 x 排序的若干片段（文字片段 / 图片片段）。
-    填空线要等本页文字行全部收集完再回填，才能选到正确的行（同一个 y 上可能有两段文字）。"""
+    填空线要等本页文字行全部收集完再回填，才能选到正确的行（同一个 y 上可能有两段文字）。
+    anchor_bottom：行内公式图的 y0 比文字行高出一截（分数图 25pt 高，文字行 12pt），
+    用 y0 分组会把公式甩到行首；改以底边 y1 对齐，公式就落回它所在的文字行。"""
     rows, lines = [], []
     d = page.get_text("rawdict")
 
-    def push(y, item):
+    def push(y, item, ty=None):
+        # ty：贴行比较用的纵坐标（anchor_bottom 时传底边），排序键仍用 y
         for r in rows:
-            if abs(r["y"] - y) <= 6:
+            if abs(r["ty"] - ty) <= 6:
                 r["items"].append(item)
                 return
-        rows.append({"y": y, "items": [item]})
+        rows.append({"y": y, "ty": ty, "items": [item]})
 
     for b in d["blocks"]:
         if b.get("type") == 1:          # 图片块
@@ -121,8 +124,10 @@ def page_rows(page):
                 continue
             if h > 700 or w > 594:      # 铺满页的背景瓦片
                 continue
-            push(y0, {"kind": "img", "x": x0, "y0": y0, "x1": x1, "y1": y1,
-                      "w": w, "h": h})
+            push(y1 if anchor_bottom else y0,
+                 {"kind": "img", "x": x0, "y0": y0, "x1": x1, "y1": y1,
+                  "w": w, "h": h},
+                 ty=y1 if anchor_bottom else y0)
             continue
         for l in b.get("lines", []):
             x0, y0, x1, y1 = l["bbox"]
@@ -155,8 +160,10 @@ def page_rows(page):
         txt = "".join(c for _, c in ln["chars"])
         if not txt.strip():
             continue
-        push(ln["y0"], {"kind": "text", "x": ln["x0"], "y0": ln["y0"],
-                        "x1": ln["x1"], "text": txt})
+        push(ln["y1"] if anchor_bottom else ln["y0"],
+             {"kind": "text", "x": ln["x0"], "y0": ln["y0"], "y1": ln["y1"],
+              "x1": ln["x1"], "text": txt},
+             ty=ln["y1"] if anchor_bottom else ln["y0"])
     rows.sort(key=lambda r: r["y"])
     for r in rows:
         r["items"].sort(key=lambda it: it["x"])
@@ -179,9 +186,24 @@ def main():
                     help="图片 URL 前缀；批量试拆时可指到临时目录，避免污染正式图片库")
     ap.add_argument("--tag", default="paper", help="图片文件名前缀")
     ap.add_argument("--no-images", action="store_true", help="只拆文字，不导出图片")
+    ap.add_argument("--modules", default="",
+                    help='覆盖模块题号区间，如 "政治理论:1-15,常识判断:16-25,..."（省考卷题量不同于国考）')
+    ap.add_argument("--fb", action="store_true",
+                    help="粉笔导出版式：底边对齐行内公式图；按居中「（一）」标题收集资料分析材料；"
+                         "跳过「一. 模块：…」小节标题行")
     a = ap.parse_args()
 
+    if a.modules:
+        global MODULE_RANGES
+        MODULE_RANGES = []
+        for seg in a.modules.split(","):
+            name, rng = seg.split(":")
+            lo, hi = rng.split("-")
+            MODULE_RANGES.append((name.strip(), int(lo), int(hi)))
+
     doc = pymupdf.open(a.pdf)
+    if a.fb:
+        return main_fb(a, doc)
     img_root = os.path.join(a.imgdir, "题目图")
     if not a.no_images:
         os.makedirs(img_root, exist_ok=True)
@@ -234,7 +256,7 @@ def main():
                 if it["kind"] == "img":
                     # 大图且「上一题已经选完」→ 材料表；否则是本题的题干图/公式图
                     # （图形推理的题干图也有 333×151，只靠尺寸会误判，必须看上下文）
-                    if it["w"] >= 250 and it["h"] >= 55 and (cur is None or cur["opt_open"]):
+                    if it["w"] >= 250 and it["h"] >= 55 and cur is not None and cur["opt_open"]:
                         # 材料表：归到后面一组题
                         if not a.no_images:
                             url = save_img((pno, it["x"], it["y0"], it["x1"], it["y1"]), "mat")
@@ -538,6 +560,259 @@ def assemble(parts):
             seg.append(html.escape(join_text(run)))
         html_parts.append("<p>%s</p>" % "".join(seg))
     return "\n".join(plain_parts), "".join(html_parts)
+
+
+FB_HEAD_RE = re.compile(r"^[一二三四五六七八九十]+\s*[.．]\s*\S+[:：]")
+FB_MAT_HEAD_RE = re.compile(r"^[（(][一二三四五六七八九十]+[）)]$")
+# 粉笔版式里「小节标题」常折成两行：首行以冒号开头、末尾没句号；续行短且以「。」收尾
+FB_HEAD_TAIL_RE = re.compile(r"^(的答案|个最恰当的答案|答案)[。.]?$")
+FORMULA_MAX_W, FORMULA_MAX_H = 60, 40
+
+
+def _is_formula(w, h):
+    """行内公式 / 分数 / 百分数 / m² 小图：矮（<=40pt）且不宽（<=120pt）。
+    图推合图 334×150、岩石照片 122×114、饼图 91×91 都不会命中。"""
+    return bool(w) and h <= 40 and w <= 120
+
+
+def _fb_assemble(parts):
+    """与 assemble() 同口径，但只给「行内小公式图」（宽<=60 且高<=40）打 flag="tex"。
+    图推合图 / 岩石照片 / 饼图都大于这个尺寸，不能当公式反色。"""
+    blocks, buf = [], []
+    for k, v, w, h in parts:
+        if k == "text" and v == "\n":
+            blocks.append(buf); buf = []
+        else:
+            buf.append((k, v, w, h))
+    blocks.append(buf)
+    plain_parts, html_parts = [], []
+    for blk in blocks:
+        texts = [v for k, v, w, h in blk if k == "text"]
+        imgs = [(v, w, h) for k, v, w, h in blk if k == "img"]
+        if not any(t.strip() for t in texts) and not imgs:
+            continue
+        t = join_text(texts).strip()
+        plain_parts.append((t or "") + ("[图]" * len(imgs)))
+        if not texts or not t:
+            for u, w, h in imgs:
+                flag = ' flag="tex"' if _is_formula(w, h) else ""
+                html_parts.append('<p><img%s src="%s"%s /></p>'
+                                  % (flag, u, (' width="%d" height="%d"' % (w, h)) if w else ""))
+            continue
+        seg, run = [], []
+        for k, v, w, h in blk:
+            if k == "text":
+                run.append(v.strip()); continue
+            if run:
+                seg.append(html.escape(join_text(run))); run = []
+            flag = ' flag="tex"' if _is_formula(w, h) else ""
+            seg.append('<img%s src="%s"%s />'
+                       % (flag, v, (' width="%d" height="%d"' % (w, h)) if w else ""))
+        if run:
+            seg.append(html.escape(join_text(run)))
+        html_parts.append("<p>%s</p>" % "".join(seg))
+    return "\n".join(plain_parts), "".join(html_parts)
+
+
+def main_fb(a, doc):
+    """粉笔导出 PDF 的拆卷：题号/选项规则同通用版，材料按「（一）…」分块收集。"""
+    img_root = os.path.join(a.imgdir, "题目图")
+    if not a.no_images:
+        os.makedirs(img_root, exist_ok=True)
+
+    def save_img(clip, prefix="q"):
+        page_no = clip[0]
+        rect = pymupdf.Rect(clip[1], clip[2], clip[3], clip[4])
+        pix = doc[page_no].get_pixmap(clip=rect, matrix=pymupdf.Matrix(2.2, 2.2))
+        raw = pix.tobytes("png")
+        name = "%s-%s.png" % (prefix, hashlib.md5(raw).hexdigest()[:16])
+        path = os.path.join(img_root, name)
+        if not os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(raw)
+        return a.imgurl + name, int(round(rect.width)), int(round(rect.height))
+
+    qs = []
+    cur = None
+    mat_groups = []
+    grp = None            # 当前材料组
+    in_mat = False
+    mat_paras = []        # 当前材料段的富文本片段 [(kind, val, w, h)]
+    skip_cont = 0
+
+    def add_part(kind, val, w=0, h=0):
+        mat_paras.append((kind, val, w, h))
+
+    def flush_para():
+        nonlocal mat_paras
+        if not mat_paras or grp is None:
+            mat_paras = []; return
+        plain, html_s = _fb_assemble(mat_paras)
+        if plain.strip() or html_s.strip():
+            grp["items"].append({"type": "text", "text": clean_text(plain), "html": html_s,
+                                 "page": grp["page"]})
+        mat_paras = []
+
+    def flush_line(parts):
+        """parts: [(kind, val, w, h)]；行内按 x 已排序。"""
+        nonlocal cur
+        if cur is None:
+            return
+        for kind, val, w, h in parts:
+            if not val:
+                continue
+            if kind == "text":
+                m = OPT_RE.match(val)
+                if m:
+                    head = m.group(2).strip()
+                    cur["opts"].append({"key": m.group(1),
+                                        "parts": ([("text", head, 0, 0)] if head else []),
+                                        "page": cur["page"]})
+                    cur["opt_open"] = True
+                    continue
+            if cur["opt_open"] and cur["opts"]:
+                cur["opts"][-1]["parts"].append((kind, val, w, h))
+            else:
+                if kind == "text" and circled_head(val) and cur["stem_lines"]:
+                    cur["stem_lines"].append(("text", "\n", 0, 0))
+                cur["stem_lines"].append((kind, val, w, h))
+
+    for pno in range(doc.page_count):
+        rows = page_rows(doc[pno], anchor_bottom=True)
+        if pno == doc.page_count - 1 and not any(
+                it["kind"] == "text" and NUM_RE.match(it["text"]) for r in rows for it in r["items"]):
+            continue  # 末页（二维码/宣传图）没有题目，整页跳过
+        for row in rows:
+            items = row["items"]
+            # 封面页等首题之前的行不参与拆题（避免把封面大图当材料）
+            if cur is None and not any(it["kind"] == "text" and NUM_RE.match(it["text"])
+                                       and it["x"] < LEFT_MARGIN_X for it in items):
+                continue
+            # 1) 小节标题行：整行跳过；标题没写完时续行也跳过
+            first_txt = next((it for it in items if it["kind"] == "text"), None)
+            if skip_cont > 0 and first_txt is not None:
+                t = first_txt["text"].strip()
+                if FB_HEAD_TAIL_RE.match(t) or (not NUM_RE.match(t) and len(t) <= 20 and t.endswith("。")):
+                    skip_cont -= 1
+                    continue
+                skip_cont = 0
+            if first_txt is not None and items[0] is first_txt and FB_HEAD_RE.match(first_txt["text"]):
+                skip_cont = 0 if first_txt["text"].rstrip().endswith("。") else 1
+                # 标题在资料分析处出现后，后续「（一）」才按材料处理；模块区间由 --modules 给
+                continue
+            # 2) 居中「（一）」：开始新的一组资料分析材料
+            if len(items) == 1 and items[0]["kind"] == "text" and FB_MAT_HEAD_RE.match(items[0]["text"].strip()) \
+                    and items[0]["x"] > 150:
+                flush_para()
+                grp = {"after_q": qs[-1]["no"] if qs else None, "items": [], "page": pno + 1}
+                mat_groups.append(grp)
+                in_mat = True
+                mat_paras = []
+                continue
+            # 3) 逐片段处理
+            line_parts = []
+            if in_mat:
+                # 段首缩进（x0≈64）开新段；续行 x0≈43 并入当前段。整行只判一次，
+                # 行内公式后面的「。」「；…」不算新段。
+                ft = next((it for it in items if it["kind"] == "text"), None)
+                if ft is not None and ft["x"] > 55 and mat_paras:
+                    flush_para()
+            for it in items:
+                if it["kind"] == "img":
+                    w, h = int(round(it["w"])), int(round(it["h"]))
+                    url, _, _ = (save_img((pno, it["x"], it["y0"], it["x1"], it["y1"]),
+                                         "mat" if (in_mat and (it["w"] >= 120 or it["h"] >= 60)) else "q")
+                                 if not a.no_images else ("", 0, 0))
+                    if in_mat:
+                        if it["w"] >= 120 or it["h"] >= 60:
+                            flush_para()
+                            grp["items"].append({"type": "img", "url": url, "page": pno + 1})
+                        else:
+                            add_part("img", url, w, h)
+                        continue
+                    if it["w"] >= 250 and it["h"] >= 55 and cur is not None and cur["opt_open"]:
+                        # 非资料分析区的大图仍按通用规则当材料（本卷未出现，保留兜底）
+                        flush_para()
+                        if grp is None or grp["after_q"] != (qs[-1]["no"] if qs else None):
+                            grp = {"after_q": qs[-1]["no"] if qs else None, "items": [], "page": pno + 1}
+                            mat_groups.append(grp)
+                        grp["items"].append({"type": "img", "url": url, "page": pno + 1})
+                        continue
+                    line_parts.append(("img", url, w, h))
+                    continue
+                txt = it["text"]
+                m = NUM_RE.match(txt)
+                if m and it["x"] < LEFT_MARGIN_X:
+                    if in_mat:
+                        flush_para()
+                        in_mat = False
+                    if line_parts:
+                        flush_line(line_parts); line_parts = []
+                    cur = {"no": int(m.group(1)), "page": pno + 1, "page_end": pno + 1,
+                           "stem_lines": [], "opts": [], "opt_open": False, "raw_rows": [clean_text(txt)]}
+                    qs.append(cur)
+                    continue
+                if in_mat:
+                    add_part("text", clean_text(txt))
+                    if cur is not None:
+                        cur["raw_rows"].append(clean_text(txt))
+                    continue
+                line_parts.append(("text", txt, 0, 0))
+                if cur is not None:
+                    cur["raw_rows"].append(clean_text(txt))
+            if line_parts:
+                flush_line(line_parts)
+        # 页尾若材料段还开着（资料分析材料跨页）保留 mat_paras 继续接下一页
+    flush_para()
+
+    out = []
+    for q in qs:
+        stem, stem_html = _fb_assemble(q["stem_lines"])
+        opts = []
+        imgs = []
+        for o in q["opts"]:
+            t, h = _fb_assemble(o["parts"])
+            opts.append({"key": o["key"], "text": clean_text(t), "html": h})
+        for k, v, w, h in q["stem_lines"]:
+            if k == "img":
+                imgs.append(v)
+        out.append({"no": q["no"], "page": q["page"], "page_end": q["page_end"],
+                    "module": module_of(q["no"]), "stem": clean_text(stem), "stem_html": stem_html,
+                    "options": opts, "stem_imgs": imgs, "material": [], "raw_rows": q["raw_rows"]})
+
+    # 资料分析材料分配：材料组按顺序对应当前组之后的题；每组 5 题
+    data_qs = [o for o in out if o["module"] == "资料分析"]
+    zl_sets = [g for g in mat_groups if g["items"]]
+    warn = []
+    if data_qs and zl_sets:
+        size = 5
+        if len(zl_sets) * size == len(data_qs):
+            for i, g in enumerate(zl_sets):
+                for o in data_qs[i * size:(i + 1) * size]:
+                    o["material"] = g["items"]
+        else:
+            warn.append("材料组 %d 个、资料分析题 %d 道不能整除，材料归属需人工核对" % (len(zl_sets), len(data_qs)))
+            step = max(1, round(len(data_qs) / len(zl_sets)))
+            for i, g in enumerate(zl_sets):
+                for o in data_qs[min(i * step, len(data_qs)):(i + 1) * step]:
+                    o["material"] = g["items"]
+    elif data_qs:
+        warn.append("未识别到资料分析材料，请检查 PDF 是否为纯文字版")
+
+    meta = {"pdf": os.path.basename(a.pdf), "pages": doc.page_count, "count": len(out),
+            "warn": warn, "group_materials": []}
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump({"meta": meta, "items": out}, f, ensure_ascii=False, indent=1)
+    print("页数 %d · 题目 %d 道 · 材料组 %d（资料分析）" % (doc.page_count, len(out), len(zl_sets)))
+    for w in warn:
+        print("⚠ " + w)
+    miss = [i for i in range(1, max([o["no"] for o in out] or [0]) + 1) if i not in {o["no"] for o in out}]
+    if miss:
+        print("缺号：%r" % miss)
+    noopt = [o["no"] for o in out if len(o["options"]) < 2]
+    if noopt:
+        print("选项不足 2 个的题：%r" % noopt[:30])
+    return 0
 
 
 if __name__ == "__main__":
