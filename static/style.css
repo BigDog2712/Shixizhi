@@ -3,7 +3,7 @@
    原项目以 Apache License 2.0 授权；题库与配图不在该许可范围内，见 NOTICE。 */
 
 /* ============================================================
-   考公脑库 · 纸感专注主题（Paper Focus）
+   时习之 · 纸感专注主题（Paper Focus）
    方向：像一本精致的纸质真题集——题面是绝对主角，
         墨字纸底、装饰最低、动效克制。
    两套皮肤：默认纸白（日间）/ data-theme="dark" 夜读
@@ -1010,6 +1010,20 @@ html[data-theme="dark"] .rp-dot.ok{background:oklch(28% 0.055 152);color:oklch(8
 html[data-theme="dark"] .rp-dot.bad{background:oklch(29% 0.055 27);color:oklch(80% 0.095 27);border-color:oklch(43% 0.075 27)}
 html[data-theme="dark"] .rp-warn{background:oklch(27% 0.045 78);color:oklch(82% 0.085 78)}
 html[data-theme="dark"] .tag.wrong-tag{background:oklch(29% 0.055 27);color:oklch(80% 0.095 27)}
+/* 暗色下的错题/正确选项：原来沿用日间浅色底（oklch 96%）配浅色正文，整张卡片几乎看不清。
+   改用深色底 + 亮色描边，正文仍是 --ink（浅色），标签保持高对比。 */
+html[data-theme="dark"] .opt.correct{background:oklch(28% 0.035 152);border-color:var(--ok);border-left-color:var(--ok)}
+html[data-theme="dark"] .opt.wrong{background:oklch(29% 0.045 27);border-color:var(--bad);border-left-color:var(--bad)}
+html[data-theme="dark"] .opt.correct:hover{background:oklch(31% 0.042 152)}
+html[data-theme="dark"] .opt.wrong:hover{background:oklch(32% 0.052 27)}
+html[data-theme="dark"] .opt-picked.ok{color:oklch(80% 0.095 152)}
+html[data-theme="dark"] .opt-picked.bad{color:oklch(82% 0.100 27)}
+html[data-theme="dark"] .tag.new{background:oklch(29% 0.040 253);color:oklch(82% 0.075 253)}
+html[data-theme="dark"] .tag.learning{background:oklch(29% 0.045 72);color:oklch(84% 0.085 72)}
+html[data-theme="dark"] .tag.review{background:oklch(28% 0.045 152);color:oklch(82% 0.085 152)}
+html[data-theme="dark"] .tag.vbadge{background:oklch(28% 0.045 152);color:oklch(82% 0.085 152)}
+html[data-theme="dark"] .qtool.on{background:oklch(29% 0.050 72);border-color:var(--warn);color:oklch(84% 0.085 72)}
+html[data-theme="dark"] .mat-missing{background:oklch(27% 0.045 78);border-color:oklch(42% 0.060 78);color:oklch(84% 0.060 78)}
 /* ===== 手机/窄屏：收起工具条，改用两枚悬浮圆钮（长按展开调节） ===== */
 @media(max-width:820px){
   .draw-toolbar{display:none}
@@ -2134,6 +2148,25 @@ html[data-theme="dark"] {
 .folio-study :is(a,button):focus-visible {outline-color:var(--folio-rail-ink)}
 .folio-workgrid,.folio-stats-body {display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px;min-width:0}
 .folio-widget {min-width:0;padding:13px 15px;border:1px solid var(--rule-2);border-radius:12px;background:var(--surface)}
+/* 总览卡片文字阴影：把字看成「本身颜色的对比色副本」向右下挪 2px 垫在底下——
+   白字配黑影、黑字配白影，字在任何底色上都有一道能看清的边。
+   纸面卡片的字色随主题反转（日间深字、夜间浅字），所以卡片这一档也按主题换方向；
+   背景图卡片（.folio-study）的底色不随主题变，只看它自己的 data-text-color。 */
+:root{
+  --ts-on-light: rgb(0 0 0 / .55);        /* 浅色字（白字）底下垫黑影 */
+  --ts-on-dark:  rgb(255 255 255 / .92);  /* 深色字（黑字）底下垫白影 */
+  --ts-card: var(--ts-on-dark);           /* 纸面卡片：日间是深字 */
+}
+html[data-theme="dark"]{
+  --ts-card: var(--ts-on-light);          /* 夜间纸面是浅字 */
+}
+.dash.folio :is(.card,.folio-widget){text-shadow:2px 2px 0 var(--ts-card)}
+.dash.folio .folio-study{text-shadow:2px 2px 0 var(--ts-on-light)}
+.dash.folio .folio-study[data-text-color="dark"]{text-shadow:2px 2px 0 var(--ts-on-dark)}
+/* 背景图卡片里的主按钮是浅底深字，阴影跟着反过来 */
+.dash.folio .folio-study .dash-action.is-primary{text-shadow:2px 2px 0 var(--ts-on-dark)}
+/* 状态胶囊/进度段这类「色块」不自觉带阴影，免得整块变脏 */
+.dash.folio :is(.mseg,.dash-track,.folio-goal-bar,.enc-badge,.tag){text-shadow:none}
 .folio-heat {grid-column:span 6}
 .folio-workgrid :is(.dash-plan,.dash-mastery) {grid-column:span 3}
 .folio-modules,.folio-accuracy {grid-column:span 7}
@@ -2984,12 +3017,19 @@ html[data-theme="dark"] .palette-preview {
   border:1px solid transparent;border-radius:9px;background:transparent;
 }
 .folio-acc-modules-head {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.74rem;color:var(--folio-rail-muted)}
-.folio-acc-tabs {display:inline-flex;padding:1px;border-radius:999px;background:#ffffff1f}
+/* 选中块不能用「字色实心」：卡片文字可切深/浅，实心块取的是字色本身，
+   切到深字时就成了黑底黑字，一整块糊成墨疙瘩。改用同一字色的半透明 + 同色描边，
+   深浅两档都立得住，也不会在照片背景上砸出一块死黑。 */
+.folio-acc-tabs {display:inline-flex;padding:1px;border-radius:999px;background:color-mix(in srgb,var(--folio-rail-ink) 12%,transparent)}
 .folio-acc-tabs button {
   min-height:20px;padding:1px 9px;border:0;border-radius:999px;background:transparent;
-  color:var(--folio-rail-muted);font:600 .7rem/1 var(--font-sans);cursor:pointer;
+  color:color-mix(in srgb,var(--folio-rail-ink) 60%,transparent);font:600 .7rem/1 var(--font-sans);cursor:pointer;
 }
-.folio-acc-tabs button.is-on {background:var(--folio-rail-ink);color:var(--study-tint)}
+.folio-acc-tabs button.is-on {
+  background:color-mix(in srgb,var(--folio-rail-ink) 30%,transparent);
+  color:var(--folio-rail-ink);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--folio-rail-ink) 44%,transparent);
+}
 .folio-acc-tabs button:focus-visible {outline:2px solid var(--folio-rail-ink);outline-offset:1px}
 .folio-acc-module-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 14px;align-content:space-between}
 .folio-acc-module {display:grid;gap:1px;min-width:0;color:inherit;text-decoration:none;border-radius:5px;padding:3px 5px;margin:-3px -5px;transition:background .16s var(--ease),transform .16s var(--ease)}
@@ -3069,6 +3109,8 @@ html[data-theme="dark"] .palette-preview {
 .bank-paper-row > span,.paper-lock-list label > span {display:grid;gap:3px;min-width:0}
 .bank-paper-row strong,.paper-lock-list strong {font-size:.88rem}
 .bank-paper-row small,.paper-lock-list small {color:var(--ink-2);font-size:.74rem}
+.bank-paper-study,.paper-study-line {font-variant-numeric:tabular-nums}
+.bank-paper-study b,.paper-study-line b {font-weight:650;color:var(--ink)}
 .paper-lock-toolbar {display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
 .paper-lock-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}
 .paper-lock-list label {display:flex;align-items:center;gap:8px;min-width:0;padding:8px;border:1px solid var(--rule);border-radius:8px;cursor:pointer}
@@ -3127,6 +3169,9 @@ html[data-theme="dark"] .palette-preview {
 .paper-card > strong {font-size:.9rem;line-height:1.35}
 .paper-card > small {font-size:.74rem;color:var(--ink-2)}
 .paper-card .btn {justify-self:start;margin-top:2px}
+.paper-card-actions {display:flex;align-items:center;gap:8px;margin-top:2px}
+.paper-card-actions .btn {margin-top:0}
+.paper-card.is-locked {border-color:color-mix(in srgb,var(--warn) 42%,var(--rule))}
 .tag.ok {background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
 .tag.warn {background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
 .bank-import-dialog textarea,.paper-import-dialog textarea {

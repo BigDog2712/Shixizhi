@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Modified for kaogong-naoku-re1.0: 基于 jangviktor-web/GongkaoNaoku 修改，
-# 增加账号数据隔离、管理员全库快照与恢复、公告确认、画笔标注存取接口。
+# Modified for Shixizhi: 本项目早期参考 GongkaoNaoku，现已围绕多端学习与复习持续独立演进。
+# 保留 Apache-2.0 修改声明；当前代码架构与功能实现以本仓库为准。
 # 原项目以 Apache License 2.0 授权；题库与配图不在该许可范围内，见 NOTICE。
 """考公间隔重复系统 - 零依赖后端 (Python 标准库)
 启动:  python server.py    然后浏览器打开 http://127.0.0.1:8300
@@ -650,6 +650,52 @@ def ensure_ai_analysis():
         print("[ai] 解析快照导入失败:", e)
 
 
+FIX_PATCH = os.path.join(HERE, "qbank-fixes-20261215.json")
+# 补丁允许回写的列（与 apply_qbank_fixes.py 白名单一致：绝不碰 ai_* / source；
+# doubt 仅允许「原文 → 空串」清空，补丁里没有别的 doubt 写法）
+FIX_FIELDS = ("stem", "options", "answer", "analysis", "material", "material_ref",
+              "module", "category", "kadian", "ask_model", "reasoning", "fastest",
+              "pitfalls", "mother", "doubt")
+
+
+def ensure_qbank_fixes():
+    """题库复核补丁自愈（幂等）：把 qbank-fixes-20261215.json 的字段修正写回题库。
+
+    背景：人工复核确认的解析笔误/归类错标/材料错配只落在本地库；一旦用
+    assemble_db.py 重新合库把 kaogong.db 覆盖回上游原样，这些问题会整片复现。
+    这里只做一件事：当前值仍等于补丁记录的 old 才写入 new；已等于 new 跳过；
+    缺 JSON / 缺库 / 缺行都静默返回。不涉及 ai_json 等 AI 解析列（doubt 只做
+    10 道已修正题的 old → 空串清空，其余字段同 apply_qbank_fixes.py 白名单）。
+    """
+    if not os.path.exists(DB_PATH) or not os.path.exists(FIX_PATCH):
+        return
+    try:
+        with open(FIX_PATCH, encoding="utf-8") as f:
+            fixes = json.load(f).get("fixes") or []
+        c = sqlite3.connect(DB_PATH, timeout=60)
+        try:
+            n = 0
+            for fx in fixes:
+                qid = str(fx.get("qid") or "").strip()
+                for field, new in (fx.get("fields") or {}).items():
+                    old = (fx.get("old") or {}).get(field)
+                    if not qid or field not in FIX_FIELDS or old is None or old == new:
+                        continue
+                    if field == "doubt" and new != "":
+                        continue  # 与 apply_qbank_fixes.py 对称：doubt 只许清空，不许改写
+                    row = c.execute("SELECT %s FROM questions WHERE qid=?" % field, (qid,)).fetchone()
+                    if row and row[0] == old:
+                        n += c.execute("UPDATE questions SET %s=? WHERE qid=?" % field,
+                                       (new, qid)).rowcount
+            c.commit()
+        finally:
+            c.close()
+        if n:
+            print(f"[fix] 题库复核补丁已回写 {n} 处字段修正")
+    except Exception as e:
+        print("[fix] 题库复核补丁应用失败（不影响启动）:", e)
+
+
 def purge_untouched_progress(uid=None, dry=True):
     """清掉「从没作答、却已经进了复习计划」的进度。
 
@@ -956,6 +1002,7 @@ VIEWAS_READ_ALLOW = frozenset({
     "/api/bootstrap",
     "/api/browse",
     "/api/accuracy/v2",
+    "/api/discarded",
     "/api/doubts",
     "/api/exam/config",
     "/api/exam/papers",
@@ -1853,7 +1900,10 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("修复：复习时档位条上的「N 天后」偶尔还显示修复前的旧数字，现在每次打开题目都按当前进度重算；\n"
+APP_RELEASE_NOTES = ("新增：全部题库展开年份后，每套试卷下方用小字显示已学习 / 未学习题数，年份行同步汇总；模拟考试习题的完整试卷卡片也显示同样的进度；\n"
+                     "新增：模拟考试习题的完整试卷卡片上可直接锁定或解除锁定，锁定后整套试卷不再进入日常练习；\n"
+                     "优化：陪伴圈收到的推题改为先作答再显示答案与解析；暗色模式下答对/答错的选项改用深色底与高对比文字；\n"
+                     "修复：复习计划里题库已不存在的残留进度不再计入待复习，已丢弃的题也不会再出现在续做进度里。\n"
                      "刷新页面即可生效。")
 
 
@@ -2078,8 +2128,101 @@ def srs_live(alias="s"):
     不额外占用 SQL 占位符，方便直接拼进已有字符串。
     """
     a = alias or "srs"
-    return ("{a}.status!='new' AND NOT EXISTS "
+    # 题库里已经不存在的 qid（题库重建/删题遗留的孤儿进度）也要排除：
+    # 它只在 srs 里有记录，待复习/复习计划会统计它，抽题却永远抽不到，
+    # 用户看到的就是「待复习 4 题，点进去一道也做不了」。
+    return ("{a}.status!='new' "
+            "AND EXISTS (SELECT 1 FROM qdb.questions lqq WHERE lqq.qid={a}.qid) "
+            "AND NOT EXISTS "
             "(SELECT 1 FROM discarded dsc WHERE dsc.uid={a}.user_id AND dsc.qid={a}.qid)").format(a=a)
+
+
+def purge_orphan_srs():
+    """清理孤儿进度：srs 里有记录，但 qid 在题库（qdb.questions）里已经不存在。
+
+    题库重建/删题后可能留下这种行：它们被待复习计数统计，却永远抽不到题，
+    表现为「待复习 4 题、一道也做不了」。只删 srs 行（reviews 历史原样保留），
+    并把「近期已做过」里的这些 qid 也摘掉，避免连带影响新题抽取。
+    """
+    try:
+        rows = q_all("""SELECT s.user_id uid, s.qid qid FROM srs s
+                        WHERE NOT EXISTS (SELECT 1 FROM qdb.questions q WHERE q.qid=s.qid)""")
+    except Exception as e:
+        print("[srs] 孤儿进度检查失败:", e)
+        return {"count": 0}
+    if not rows:
+        return {"count": 0}
+    by_user = {}
+    for r in rows:
+        by_user.setdefault(r["uid"], []).append(str(r["qid"]))
+    with _LOCK:
+        db().execute("""DELETE FROM srs WHERE NOT EXISTS
+                        (SELECT 1 FROM qdb.questions q WHERE q.qid=srs.qid)""")
+        try:
+            db().execute("""DELETE FROM grade_undo WHERE NOT EXISTS
+                            (SELECT 1 FROM qdb.questions q WHERE q.qid=grade_undo.qid)""")
+        except Exception:
+            pass
+        for u, qs in by_user.items():
+            try:
+                raw = get_user_setting(u, "prefs")
+                if not raw:
+                    continue
+                pf = json.loads(raw) or {}
+                seen = [str(x) for x in (pf.get("seen") or [])]
+                keep = [x for x in seen if x not in set(qs)]
+                if len(keep) != len(seen):
+                    pf["seen"] = keep
+                    set_user_setting(u, "prefs", json.dumps(pf, ensure_ascii=False))
+            except Exception as e:
+                print("[srs] 清理已做清单失败:", e)
+        db().commit()
+    print(f"[srs] 已清理孤儿进度 {len(rows)} 条（题目已不在题库）：{by_user}")
+    return {"count": len(rows), "users": by_user}
+
+
+def scrub_snapshot_qid(uid, qid):
+    """把已丢弃的 qid 从账号侧练习快照（含其它设备）里摘掉。
+
+    只靠抽题时排除不够：丢弃前已经抽进复习组、并且写进了 practice_snapshots 的题，
+    换设备/续做时仍会原样回来，点进去也做不了（已被丢弃）。这里按 qids 剔除并
+    把 idx 前移，避免恢复后停在旧题号。
+    """
+    qid_s = str(qid or "")
+    if not qid_s:
+        return
+    # 快照里存的是题目自增 id（qdb.questions.id），丢弃记录存的是 qid 文本，两个都要认
+    targets = {qid_s}
+    try:
+        qn = q_one("SELECT id FROM qdb.questions WHERE qid=?", (qid_s,))
+        if qn and qn["id"] is not None:
+            targets.add(str(qn["id"]))
+    except Exception:
+        pass
+    try:
+        rows = q_all("SELECT key, data FROM practice_snapshots WHERE uid=?", (uid,))
+    except Exception:
+        return
+    for r in rows:
+        try:
+            d = json.loads(r["data"] or "{}")
+        except Exception:
+            continue
+        orig = d.get("qids") or []
+        if not any(str(x) in targets for x in orig):
+            continue
+        idx = max(0, _int(d.get("idx"), 0))
+        before = sum(1 for x in orig[:idx] if str(x) in targets)
+        kept = [x for x in orig if str(x) not in targets]
+        if not kept:
+            db().execute("DELETE FROM practice_snapshots WHERE uid=? AND key=?", (uid, r["key"]))
+            continue
+        d["qids"] = kept
+        d["qcount"] = len(kept)
+        d["idx"] = max(0, min(idx - before, len(kept) - 1))
+        raw = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+        db().execute("UPDATE practice_snapshots SET data=? WHERE uid=? AND key=?", (raw, uid, r["key"]))
+
 
 # 练习阶段对题干/材料做答案剧透清洗，避免直接泄露正确选项字母
 _ANS_LEAK_PATTERNS = [
@@ -2105,8 +2248,15 @@ def mask_answer_leak(text):
 
 
 # ---- 整块泄露剥离：材料里混入的「疑点/官方解析」备注会直接写出"答案X" ----
-# Obsidian callout 块：'> [!warning] 标题' 及其后续连续的 '>' 行
-_LEAK_CALLOUT = re.compile(r"^[ \t]*>[^\n]*(?:\n[ \t]*>[^\n]*)*", re.M)
+# Obsidian callout 块：'> [!warning] 标题' 及其后续连续的 '>' 行。
+# 用通用 [!类型] 模式匹配（不枚举类型），未来出现任何新 callout 类型都能剥离；
+# 只认『> [!xxx]』这一结构，绝不误删材料正文里普通的 '>' 引用句式。
+# 对齐上游 v1.4.0：旧写法 `>[^\n]*` 会把任何普通引用块整块删掉；新写法只删带 [!类型] 的
+# callout 及其后续连续的 '>' 行（本库覆盖 190 条 callout 材料）。
+_LEAK_CALLOUT = re.compile(
+    r"^[ \t]*>[ \t]*\[![^\]\n]+\][^\n]*"
+    r"(?:\n[ \t]*>[^\n]*)*",
+    re.M)
 # HTML 引用块
 _LEAK_BLOCKQUOTE = re.compile(r"<blockquote\b[\s\S]*?</blockquote>", re.I)
 # 行内强解析信号（用于兜底清理不带 callout 标记的裸解析段落）
@@ -2146,7 +2296,261 @@ def safe_material(text, mask=True):
     return mask_answer_leak(s) if mask else s
 
 
+# ============ 材料错配治理（移植上游 v1.4.0，详见上游 docs/材料关联核查.md） ============
+# 背景：material_ref 的粒度是「原卷章节块」，不是「一篇材料」。除资料分析外，各模块的
+# 材料关联大量是章节块级噪声（题干本身已是完整语段，材料框纯属干扰甚至剧透）：
+#   言语理解 2505 题 → 只挂在 174 个组上（每组 14~35 题），组内混着片段阅读/逻辑填空/
+#             语句表达，材料正文与题干零重叠（片段命中 0%）。
+#   判断推理 107 题 → 7 组，多数挂的是空材料或类比推理单题；但有一组是
+#             "根据所给材料，回答下列问题"的排位题（王莉/李明/丁勇分工），必须显示材料。
+#   常识判断 665 题 → 64 组，大组材料与题干无关。
+#   数量关系 273 题 / 政治理论 141 题 → 大量单题被挂上"汽车产销"等无关材料。
+#   资料分析 3636 题 → 766 组，组内主题高度一致，是唯一有效且必须显示的材料关联。
+# 自动识别「材料是否相关」的启发式（疑问词、词汇重叠、题干长度、题号连续）全部验证失败，
+# 故改用「材料是否自带组头声明」这一结构特征 + 模块白名单。
+# 四个入口（练习 /api/next、模考 mode=exam、详情 /api/question、看解析）统一走 clean_card。
+MAT_SHOW_MODULES = ("资料分析",)
+
+# 组头声明：材料开头即声明"这篇材料配哪几道题"。只在正文前 250 字内匹配，
+# 避免正文中途偶然出现"阅读下列"被误判。
+_MAT_HEADER = re.compile(
+    r"(?:阅读下面|阅读以下|阅读这|请阅读|阅读下列|根据所给材料|根据以下材料)"
+    r"[^。\n]{0,40}?(?:回答|完成|做)")
+
+# 题干里指代"材料正文"的词。注意**不能**包含"这段文字"——那是片段阅读的固定问法
+# （"这段文字意在强调"），指的是题干自身那一段，与材料无关。
+_MAT_POINTER = re.compile(
+    r"(?:文中|这篇文章|本文|该文|上述文章|文章中|划线|横线|第[一二三四五六七八九十\d]+段|填入文中)")
+
+# 短题干阈值：篇章阅读的小题多是"这篇文章意在说明：""填入横线部分最恰当的一句是："这类。
+MAT_SHORT_STEM = 60
+
+# 言语「独立题护栏」题干阈值。
+# 言语自带文段的独立题（逻辑填空/片段阅读等）题干往往 >150 字，题干里出现的
+# "上面短文中的""这段文字"等指的是题干自身那一段，不是「给定材料」框。
+# 护栏：言语 && 题干 >150 字时，_MAT_POINTER 不再作为显示依据（组级联动/明确指代不受影响）。
+YUYAN_INDEPENDENT_STEM = 150
+
+# 补回「无组头篇章题」：88531–88538 这类短题干篇章题（"根据文意""这篇文章意在"）材料本身
+# 是完整篇章，但材料开头没有组头声明，旧规则不触发而被隐藏。
+# 补法：材料含段落编号（①②③…）且题干是篇章内容型问法时，视为真篇章阅读显示。
+_PARA_NUM = re.compile(r"[①②③④⑤⑥⑦⑧⑨⑩]")
+_PARA_STEM = re.compile(
+    r"文意|文章|本文|文中|主旨|论述|表述|推断|概括|理解|原因|作用|主要说明|意在|强调")
+# 独立题固定问法：命中这些则即便有段落编号也不补（"这段文字"指题干自身，不是材料）。
+_PARA_STEM_EXCL = re.compile(
+    r"下列句子|填入画横线|依次填入|填入划线|成语使用|语病|歧义|语序|排序|比喻|衔接|"
+    r"关联词|没有语病|这段文字意在|这段文字说明|这段文字强调|这段文字主要")
+
+# 题干出现「明确材料指代」时，任何模块都不得隐藏材料——藏掉会让题直接做不了。
+# 例如 2022 上海 B 类综合分析 6 道真材料题（题干"结合材料/结合表中所给数据"）。
+# 边界：
+#   - "上表/下表" 需排除"说明书上表示"这类非表格用法：上表(?!示)，下表要求前面是句读或串首。
+#   - 仍不包含"这段文字"（片段阅读固定问法，指题干自身，不是材料）。
+_MAT_EXPLICIT = re.compile(
+    r"结合材料|结合表中|结合所给|结合上述|根据所给|根据材料|根据表中|根据下表|根据上表|"
+    r"依据材料|依据表中|依据所给|表中(?:所给)?数据|材料所给数据|所给数据|"
+    r"如下表|上表(?!示)|(?:^|[，。；：\s])下表")
+
+# 组级联动：综合分析题常是「一篇材料配多题」，只有部分小题题干写"根据材料"。
+# 同一 material_ref 组内只要有任一题命中明确指代，就认定该组为真材料组，整组显示。
+# 惰性构建一次（题库只读）。
+_EXPLICIT_MAT_REFS = None
+
+
+def _plain_for_mat(html):
+    """材料判定用的纯文本：去 HTML 标签并压缩空白（长度阈值按纯文本算）。"""
+    s = re.sub(r"<[^>]+>", "", html or "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _explicit_mat_refs():
+    """含「明确材料指代」题干的 material_ref 集合（组级联动用），惰性构建、只读。
+
+    与上游同语义（组内任一题命中 _MAT_EXPLICIT 即整组收下），但实现上合并成一次
+    全表扫描：本库 material_ref 无索引，上游逐组 SELECT 会退化成 766 次全表扫描。
+    异常时返回空集合（宁可不显示，也不让接口 500）。
+    """
+    global _EXPLICIT_MAT_REFS
+    if _EXPLICIT_MAT_REFS is None:
+        flagged = set()
+        try:
+            for q in q_all("SELECT material_ref, stem FROM qdb.questions "
+                           "WHERE IFNULL(material_ref,'')<>'' AND IFNULL(material,'')<>''"):
+                ref = q["material_ref"]
+                if ref in flagged:
+                    continue
+                if _MAT_EXPLICIT.search(re.sub(r"<[^>]+>", "", q["stem"] or "")):
+                    flagged.add(ref)
+            _EXPLICIT_MAT_REFS = flagged
+        except Exception:
+            _EXPLICIT_MAT_REFS = set()
+    return _EXPLICIT_MAT_REFS
+
+
+# 常识判断材料型题（2026-12-15 复核后补）：
+# 常识判断有 664 题挂了 material，其中 41 个小组（每组 ≤6 题、共 140 题）是原卷
+# 「一拖N」材料题（案例/公文/报告配 1–5 小题），材料是作答必需；旧规则只认资料分析
+# 恒显示 + 极窄的 _MAT_EXPLICIT，导致「材料中提到的…」「上面公文的…」以及整组案例题
+# 的材料被隐藏，题直接做不了。大组（≥8 题）仍是章节块级噪声，不整组放行。
+# 指针只在题干前 20 字内认，避免题干自带完整案例、句中偶然出现「本案中」的独立题误放行。
+_MAT_CHANGSHI_PTR = re.compile(
+    r"材料中|材料提到|材料所述|材料指出|材料显示|材料以|材料最后|材料开头|材料内容|"
+    r"根据材料|依据材料|据材料|上述材料|以上材料|这则材料|该材料|从材料|从上述材料|"
+    r"材料可知|由材料|针对上面公文|上面公文|上述公文|根据案例|案例中|本案|上述案例|"
+    r"该案例|材料1|材料一|材料二")
+MAT_CHANGSHI_PTR_PREFIX = 20
+MAT_SMALL_GROUP_MAX = 6
+_SMALL_MAT_REFS = None
+
+
+def _small_mat_refs():
+    """常识判断「一拖N」小材料组的 material_ref 集合（惰性构建、只读）。"""
+    global _SMALL_MAT_REFS
+    if _SMALL_MAT_REFS is None:
+        refs = set()
+        try:
+            for g in q_all("SELECT material_ref FROM qdb.questions "
+                           "WHERE IFNULL(material_ref,'')<>'' AND module LIKE '%常识%' "
+                           "GROUP BY material_ref HAVING COUNT(*)<=?", (MAT_SMALL_GROUP_MAX,)):
+                refs.add(g["material_ref"])
+        except Exception:
+            refs = set()
+        _SMALL_MAT_REFS = refs
+    return _SMALL_MAT_REFS
+
+
+def material_visible(module, stem=None, material=None, material_ref=None, qid=""):
+    """返回 True 表示该题应渲染「给定材料」框。所有入口共用，保证规则一致。
+
+    规则：
+      1. 资料分析 → 永远显示（不显示题就废了）
+      2. 题干含明确材料指代（结合材料/根据所给/表中数据/下表/上表…），任何模块 → 显示
+      3. 同 material_ref 组内出现明确指代题 → 该组为真材料组，整组显示
+      4. 材料自带组头声明 且（题干指代材料 或 题干很短）→ 显示，这是真篇章阅读
+      5. 常识判断：题干前缀明确指代材料（材料中/根据材料/上面公文/根据案例…），
+         或所在原卷小组是「一拖N」小材料组（≤6 题）→ 显示；人工判误配的不放行
+      6. 其余 → 隐藏
+    """
+    mod = (module or "").strip()
+    if not mod:
+        return True                       # 模块缺失时保守显示，不制造"题做不了"
+    if any(k in mod for k in MAT_SHOW_MODULES):
+        return True
+    plain_stem = re.sub(r"<[^>]+>", "", stem or "").strip()
+    if _MAT_EXPLICIT.search(plain_stem):
+        return True                       # 明确材料指代：任何模块都显示
+    # 护栏：言语长题干独立题（自带文段）不继承组级联动
+    if (material_ref and material_ref in _explicit_mat_refs()
+            and not ("言语" in mod and len(plain_stem) > YUYAN_INDEPENDENT_STEM)):
+        return True                       # 组级联动：同组有指代题，本题一并显示
+    # 常识判断材料型题：前缀指代材料 或 原卷「一拖N」小材料组整组放行。
+    # 人工逐题判为材料误配的题（_MATERIAL_REVIEW_HIDDEN）不在此放行。
+    if "常识" in mod and material and str(qid) not in _MATERIAL_REVIEW_HIDDEN:
+        m_ptr = _MAT_CHANGSHI_PTR.search(plain_stem)
+        if m_ptr and m_ptr.start() <= MAT_CHANGSHI_PTR_PREFIX:
+            return True
+        if material_ref and material_ref in _small_mat_refs():
+            return True
+    yuyan = "言语" in mod
+    if material:
+        plain_mat = re.sub(r"<[^>]+>", "", material)[:250]
+        if _MAT_HEADER.search(plain_mat):
+            # 护栏：言语长题干独立题的"文中/上面短文"指题干自身，禁用 pointer 路径。
+            pointer_ok = _MAT_POINTER.search(plain_stem) and not (
+                yuyan and len(plain_stem) > YUYAN_INDEPENDENT_STEM)
+            if pointer_ok or len(plain_stem) < MAT_SHORT_STEM:
+                return True
+        # 补B：无组头但材料有段落编号 + 篇章内容型题干 → 真篇章阅读
+        if not _MAT_HEADER.search(plain_mat) and _PARA_NUM.search(plain_mat):
+            if (yuyan and len(plain_stem) < MAT_SHORT_STEM
+                    and _PARA_STEM.search(plain_stem) and not _PARA_STEM_EXCL.search(plain_stem)):
+                return True
+    return False
+
+
+# ---- 不确定题保护（本地新增，上游没有）----
+# 用户明确要求：规则拿不准「是不是真需要材料」的题不要直接藏掉，保留显示并交给用户判断。
+# 这些题会被 material_visible 判为隐藏，但题干里有"文中/材料/表中"这类指代信号，
+# 疑似真需要材料；宁多显示，也不错藏。逐条列进 待判断清单_材料疑似真需求_*.csv。
+_MAT_REVIEW_PTR = re.compile(
+    r"文中|画线|划线|横线|填入|第[一二三四五六七八九十\d]+段|根据文意|根据文章|"
+    r"根据这篇|本文|该文|上述|上文|下文|资料|材料|图表|表中|如图|阅读|这份|此表|据此")
+_MAT_REVIEW_SHULIAO = re.compile(r"资料|材料|上述|表中|图中|表格|图表")
+_MAT_REVIEW_ZHENGZHI = re.compile(r"材料|上述|文中")
+
+# 阈值（纯文本字符数）：与 待判断清单 的 reason 一一对应
+MAT_REVIEW_STEM_SHORT = 60        # 任意模块：短题干 + 指代信号 → stem_ptr
+MAT_REVIEW_STEM_LOGIC = 80        # 判断推理：短题干 + 有实质材料 → logic_group
+MAT_REVIEW_MAT_MIN = 60           # 判断推理：材料正文至少这么长才算「有实质材料」
+
+# 人工判断（2026-12-15）：对上述 377 道「疑似真需要材料」逐题复核后，确认以下 35 题
+# 的材料是配错到本组的（题干与材料主题无关：独立成语/词语/逻辑填空/图形/几何题等），
+# 应隐藏；其余 342 题确认真需要材料（篇章阅读、资料分析型题、一拖五逻辑组、材料型常识），
+# 继续保留显示。判断依据见 题库更新-20261215/判断结果_377题.csv。
+_MATERIAL_REVIEW_HIDDEN = frozenset((
+    # logic_group 5：图形/类比独立题，材料是其它题组的逻辑条件
+    "19181455", "2172468", "2719360", "2050480", "2452767",
+    # shuliao_like 4：数量关系独立题（排列/规律/几何），材料是资料分析表
+    "11226595", "2395223", "2452933", "2732724",
+    # 数量关系 stem_ptr 4：几何/数阵独立题，材料是统计资料
+    "2187567", "2731346", "2732728", "5423718",
+    # 常识判断 stem_ptr 3：独立科技/方法题，材料是时政公文
+    "2453097", "2742105", "5703717",
+    # 片段阅读 3：独立成语/病句/文言词义题
+    "2453014", "5658550", "5658571",
+    # 语句表达 7：独立成语/词语使用题
+    "11226544", "2261512", "2262715", "2295294", "4695968", "5423768", "5423793",
+    # 逻辑填空 9：空在题干自身的独立逻辑填空，与材料无关
+    "11445934", "11445938", "1788578", "2042528", "2261607",
+    "2395192", "2453063", "2742295", "4695879",
+))
+
+
+def _material_review_reason(module, stem, material):
+    """返回「疑似真需要材料、需用户判断」的原因标签；空串表示不需要判断。
+
+    判据（纯文本，已去 HTML 标签并压缩空白）：
+      - 资料分析：永远显示，不存在待判断 → ""
+      - 任意模块：题干 <60 字且含指代信号 → stem_ptr
+      - 判断推理：题干 <80 字且材料正文 >=60 字 → logic_group
+      - 数量关系：题干含 资料|材料|上述|表中|图中|表格|图表 → shuliao_like
+      - 政治理论：题干 <80 字且含 材料|上述|文中 → zhengzhi
+    """
+    mod = (module or "").strip()
+    if "资料分析" in mod:
+        return ""
+    plain_stem = _plain_for_mat(stem)
+    plain_mat = _plain_for_mat(material)
+    if len(plain_stem) < MAT_REVIEW_STEM_SHORT and _MAT_REVIEW_PTR.search(plain_stem):
+        return "stem_ptr"
+    if "判断推理" in mod and len(plain_stem) < MAT_REVIEW_STEM_LOGIC \
+            and len(plain_mat) >= MAT_REVIEW_MAT_MIN:
+        return "logic_group"
+    if "数量关系" in mod and _MAT_REVIEW_SHULIAO.search(plain_stem):
+        return "shuliao_like"
+    if "政治理论" in mod and len(plain_stem) < MAT_REVIEW_STEM_LOGIC \
+            and _MAT_REVIEW_ZHENGZHI.search(plain_stem):
+        return "zhengzhi"
+    return ""
+
+
+def _material_needs_review(module, stem, material, qid=""):
+    """True = 疑似真需要材料但上游规则会误藏、且未被人工判断否定：保留显示。"""
+    if qid and str(qid) in _MATERIAL_REVIEW_HIDDEN:
+        return False
+    return bool(_material_review_reason(module, stem, material))
+
+
 def clean_card(row, reveal=False, uid=DEFAULT_UID):
+    # 统一判定是否渲染材料框（见 material_visible 说明），所有入口共用。
+    # 规则判为隐藏、但疑似真需要材料的题（不确定题保护）仍保留显示，并进待判断清单。
+    _show_mat = material_visible(
+        row["module"], row["stem"], row["material"],
+        row["material_ref"] if "material_ref" in row.keys() else None,
+        row["qid"] if "qid" in row.keys() else ""
+    ) or (bool(row["material"])
+          and _material_needs_review(row["module"], row["stem"], row["material"], row["qid"]))
     d = {
         "id": row["id"], "qid": row["qid"], "module": row["module"],
         "category": row["category"], "kadian": row["kadian"],
@@ -2155,8 +2559,14 @@ def clean_card(row, reveal=False, uid=DEFAULT_UID):
         # 做题阶段(reveal=False)才清洗；看解析时还原原题原文
         "stem": mask_answer_leak(row["stem"]) if not reveal else row["stem"],
         "options": json.loads(row["options"] or "[]"),
-        "material": safe_material(row["material"]) if not reveal else row["material"],
+        # 材料：无论做题还是看解析，都剥离混入的 callout 块（[!warning]/[!note] 等疑点备注，
+        # 其正文由 doubt 字段单独提供）。规则判为隐藏时传空串。
+        "material": (strip_leak_blocks(row["material"]) if reveal
+                     else safe_material(row["material"])) if _show_mat else "",
         "material_ref": row.get("material_ref", ""),
+        # 排查/前端用：1 只表示「该题本来有材料、被规则隐藏（含人工判定误配的 35 题）」（本库 2779 题）。
+        # 本来就没有材料的题（material 为空），以及规则放行 / 不确定题保护放行的题，都是 0。
+        "material_hidden": 1 if (bool(row["material"]) and not _show_mat) else 0,
     }
     # 导入题库的题没有 kadian / 地区 / 年份：给一个「题库 · 题集 · 第 N 题」的显示用标签
     bi = bank_of(row["qid"])
@@ -2241,14 +2651,34 @@ def clean_doubt(s):
     return t or (s or "").strip()
 
 
-def build_where(module, category, kadian):
+def _kadian_is_exact(kadian):
+    """这个 kadian 是否本身就是库中存在的完整考点值（考点导航点进来传的是完整路径）。
+
+    只是一次带 LIMIT 1 的存在性查询，异常时按「不是完整考点」处理（退回模糊匹配）。
+    """
+    try:
+        return q_one("SELECT 1 x FROM qdb.questions WHERE kadian=? LIMIT 1",
+                     (kadian,)) is not None
+    except Exception:
+        return False
+
+
+def build_where(module, category, kadian, exact_kadian=False):
     cond, args = [], []
     if module:
         cond.append("q.module=?"); args.append(module)
     if category:
         cond.append("q.category=?"); args.append(category)
     if kadian:
-        cond.append("q.kadian LIKE ?"); args.append("%" + kadian + "%")
+        # 混合口径（exact_kadian=True 的入口，即 /api/browse）：
+        #   - 传进来的是库中存在的完整考点值（考点导航/薄弱考点点进来）→ 精确匹配，
+        #     题数与考点卡片一致；
+        #   - 不是完整考点（用户在「考点名」输入框手输的片段/关键词）→ 退回 LIKE 模糊匹配。
+        # exact_kadian=False 的入口（练习 /api/next、模糊搜索）一律 LIKE。
+        if exact_kadian and _kadian_is_exact(kadian):
+            cond.append("q.kadian=?"); args.append(kadian)
+        else:
+            cond.append("q.kadian LIKE ?"); args.append("%" + kadian + "%")
     return (" AND " + " AND ".join(cond)) if cond else "", args
 
 
@@ -2367,14 +2797,45 @@ def exam_compose(uid, exam_type="guokao", sub_id="", paper=""):
     return [clean_card(r, reveal=False) for r in rows], meta
 
 
-def exam_paper_list(exam_type="", keyword="", limit=300):
+def paper_learned_counts(uid):
+    """按试卷统计当前账号已学习的题数，口径与 /api/stats 的 learned 一致（srs_live）。
+
+    返回 (imported, loose)：导入试卷按 paper_items.paper_id 聚合，
+    内置试卷按 questions.paper 聚合。没有 uid 时返回两个空表。
+    """
+    imported, loose = {}, {}
+    if not uid:
+        return imported, loose
+    try:
+        for r in q_all(f"""SELECT i.paper_id pid, COUNT(*) n
+                             FROM qdb.paper_items i
+                             JOIN srs s ON s.qid=i.qid AND s.user_id=?
+                            WHERE {srs_live('s')}
+                            GROUP BY i.paper_id""", (uid,)):
+            imported[str(r["pid"])] = int(r["n"] or 0)
+    except Exception as e:
+        print("[exam] 导入试卷学习进度统计失败:", e)
+    try:
+        for r in q_all(f"""SELECT q.paper p, COUNT(*) n
+                             FROM qdb.questions q
+                             JOIN srs s ON s.qid=q.qid AND s.user_id=?
+                            WHERE IFNULL(q.paper,'')<>'' AND q.paper<>'—' AND {srs_live('s')}
+                            GROUP BY q.paper""", (uid,)):
+            loose[str(r["p"] or "")] = int(r["n"] or 0)
+    except Exception as e:
+        print("[exam] 内置试卷学习进度统计失败:", e)
+    return imported, loose
+
+
+def exam_paper_list(exam_type="", keyword="", limit=300, uid=""):
     """可整卷作答的试卷清单：内置真题按 questions.paper 聚合，导入卷读 paper_items 登记表。
 
     国考 / 省考按卷名与 region 判定；同一份卷只出现一次（内置与导入同名时以导入为准，
-    因为导入的带题序）。
+    因为导入的带题序）。传 uid 时每行附带 learned / unlearned 题数（按当前账号进度）。
     """
     et = (exam_type or "").strip()
     kw = (keyword or "").strip()
+    learned_imp, learned_loose = paper_learned_counts(uid)
     out = []
     try:
         loose = q_all("""SELECT paper, IFNULL(region,'') region, MAX(IFNULL(year,'')) year, COUNT(*) n
@@ -2401,14 +2862,19 @@ def exam_paper_list(exam_type="", keyword="", limit=300):
         if kw and kw not in name:
             continue
         imp = imported.get(name)
+        items_n = int((imp or {}).get("n_items") or r["n"] or 0)
+        # 整卷作答按 id=卷名 查 paper_items；只有导入卷 id 与卷名一致时才用导入清单口径
+        learned = learned_imp.get(name, 0) if imp and str(imp["id"]) == name else learned_loose.get(name, 0)
+        learned = min(items_n, max(0, int(learned or 0)))
         out.append({
             "id": name, "name": name, "exam_type": t,
             "year": (imp or {}).get("year") or str(r["year"] or ""),
             "total": int((imp or {}).get("total") or r["n"] or 0),
             "minutes": int((imp or {}).get("minutes") or 120),
             "region": r["region"], "imported": bool(imp),
-            "items": int((imp or {}).get("n_items") or r["n"] or 0),
-            "complete": bool(imp) and int((imp or {}).get("n_items") or 0) >= int((imp or {}).get("total") or 0),
+            "items": items_n,
+            "complete": bool(imp) and items_n >= int((imp or {}).get("total") or 0),
+            "learned": learned, "unlearned": max(0, items_n - learned),
         })
     seen = {x["name"] for x in out}
     for name, r in imported.items():
@@ -2419,11 +2885,14 @@ def exam_paper_list(exam_type="", keyword="", limit=300):
             continue
         if name in seen:
             continue
+        items_n = int(r["n_items"] or 0)
+        learned = min(items_n, max(0, int(learned_imp.get(str(r["id"]), 0) or 0)))
         out.append({"id": r["id"], "name": name, "exam_type": t,
                     "year": str(r["year"] or ""), "total": int(r["total"] or 0),
                     "minutes": int(r["minutes"] or 120), "region": r["region"], "imported": True,
-                    "items": int(r["n_items"] or 0),
-                    "complete": int(r["n_items"] or 0) >= int(r["total"] or 0)})
+                    "items": items_n,
+                    "complete": items_n >= int(r["total"] or 0),
+                    "learned": learned, "unlearned": max(0, items_n - learned)})
     out.sort(key=lambda x: (str(x["year"] or ""), x["name"]), reverse=True)
     return out[:max(1, int(limit or 300))]
 
@@ -3641,10 +4110,18 @@ class Handler(BaseHTTPRequestHandler):
             })
             return self._send(200, {"card": card, "srs": srs, "dropped": dropped})
 
+        if path == "/api/discarded":
+            # 当前账号已丢弃的 qid 清单：续做恢复时用来把丢弃题从队列里剔除
+            uid = need_uid(g("token"))
+            return self._send(200, {"ok": True, "qids": discarded_qids(uid)})
+
         if path == "/api/browse":
             page = max(1, _int(g("page"), 1)); size = max(1, min(100, _int(g("size"), 25)))
             uid = need_uid(g("token"))
-            cond, args = build_where(g("module"), g("category"), g("kadian"))
+            # 混合口径：传进来的是完整考点值（考点导航点进来）→ 精确匹配，题数与导航卡片一致；
+            # 手输片段/关键词（不是完整考点值）→ 退回 LIKE 模糊匹配（见 build_where）。
+            # 其余入口（/api/next 练习、关键词检索）始终走 LIKE。
+            cond, args = build_where(g("module"), g("category"), g("kadian"), exact_kadian=True)
             region = g("region"); year = g("year"); kw = g("q")
             only = g("only")  # wrong | fav | mastered | discarded
             a2, b2 = list(args), list(args)
@@ -4034,8 +4511,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/exam/papers":
             # 整卷清单：可按国考 / 省考过滤，也可按卷名搜关键字（前端选年份用）
-            need_uid(g("token"))
-            rows = exam_paper_list(g("type") or "", g("q") or "", _int(g("limit"), 1000))
+            uid = need_uid(g("token"))
+            rows = exam_paper_list(g("type") or "", g("q") or "", _int(g("limit"), 1000), uid)
             locked = {str(r["paper_id"]): 1 for r in q_all("SELECT paper_id FROM paper_locks WHERE locked=1")}
             for row in rows:
                 row["locked"] = bool(locked.get(str(row["id"])))
@@ -4700,6 +5177,7 @@ class Handler(BaseHTTPRequestHandler):
                                (qid, uid)))
         with _LOCK:
             db().execute("INSERT OR REPLACE INTO discarded(uid,qid,ts) VALUES(?,?,?)", (uid, qid, now()))
+            scrub_snapshot_qid(uid, qid)
             if gid:
                 row = q_one("SELECT pos, graded_at FROM practice_items WHERE gid=? AND uid=? AND qid=?",
                             (gid, uid, qid))
@@ -4865,6 +5343,7 @@ class Handler(BaseHTTPRequestHandler):
             if on:
                 db().execute("INSERT OR REPLACE INTO discarded(uid,qid,ts) VALUES(?,?,?)",
                              (uid, eqid, now()))
+                scrub_snapshot_qid(uid, eqid)
             else:
                 db().execute("DELETE FROM discarded WHERE uid=? AND qid=?", (uid, eqid))
             db().commit()
@@ -5916,6 +6395,7 @@ class Handler(BaseHTTPRequestHandler):
         order = {v: i for i, v in enumerate(ids)}
         rows.sort(key=lambda r: order.get(r["id"], len(ids)))   # 保持原组顺序
         cards = [clean_card(r, reveal=False) for r in rows]
+        disc = set(discarded_qids(uid)) if cards else set()
         if cards:
             favs = fav_qids(uid, [c["qid"] for c in cards])
             memo = {}
@@ -5928,6 +6408,9 @@ class Handler(BaseHTTPRequestHandler):
                 c["note"] = nt["text"] if nt else ""
                 c["note_updated"] = nt["updated"] if nt else ""
                 c["fav"] = 1 if c["qid"] in favs else 0
+                # 已被丢弃的题仍按原顺序返回，但打上标记：前端恢复续做时剔除，
+                # 不能让它留在复习队列里（留在队里就是「点进去也做不了」）。
+                c["dropped"] = 1 if c["qid"] in disc else 0
         if mode == "review" and cards:
             # 复习的四档天数随卡走，和 /api/next 一致：续做时改掌握程度才看得到当前天数
             cfg = (get_user_setting(uid, "review_pacing", "std") or "std",
@@ -6534,6 +7017,10 @@ def main():
         except Exception as e:
             print(f"[WARN] AI 解析自愈失败（不影响启动）: {e}")
         try:
+            ensure_qbank_fixes()   # 题库复核补丁：解析笔误/归类错标/材料错配的幂等回写
+        except Exception as e:
+            print(f"[WARN] 题库复核补丁自愈失败（不影响启动）: {e}")
+        try:
             ensure_study_time_recalc()   # 只跑一次：按「逐题作答 + 看解析」重建历史学习时长
         except Exception as e:
             print(f"[WARN] 学习时长重算失败（不影响启动）: {e}")
@@ -6541,6 +7028,10 @@ def main():
             ensure_purge_untouched()     # 只跑一次：把「没作答却进了复习」的题退回未作答
         except Exception as e:
             print(f"[WARN] 复习池清理失败（不影响启动）: {e}")
+        try:
+            purge_orphan_srs()           # 题库里已不存在的孤儿进度：从复习计划/待复习里清出去
+        except Exception as e:
+            print(f"[WARN] 孤儿进度清理失败（不影响启动）: {e}")
         q_one("SELECT COUNT(*) n FROM qdb.questions")   # 兜底：ATTACH 缺文件会静默建空库
         _warm()      # 预热题库 → OS 页缓存（新账号播种、出题查询首次都更快）
         load_qbanks()   # 导入题库元数据（没有 qbanks.json 就当作没有导入题库）

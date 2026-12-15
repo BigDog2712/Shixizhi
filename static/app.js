@@ -1,14 +1,13 @@
-/* Modified for kaogong-naoku-re1.0: 基于 jangviktor-web/GongkaoNaoku 修改，
-   增加画笔划线、双击落点写字与文字标注、学习计时、边做边对、公告与备份界面。
-   原项目以 Apache License 2.0 授权；题库与配图不在该许可范围内，见 NOTICE。 */
+/* Modified for Shixizhi: 本项目早期参考 GongkaoNaoku，现已围绕多端学习与复习持续独立演进。
+   当前前端结构与功能以本仓库为准；保留 Apache-2.0 修改声明，内容许可见 NOTICE。 */
 
-/* 考公脑库 · 间隔重复学习系统 - 前端 SPA (vanilla) */
+/* 时习之 · 多端学习与复习 - 前端 SPA (vanilla) */
 
 /* ---------- 版本自愈 ----------
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 're1.2.0-preview.20261205b';
+const APP_VER = 'shixizhi-1.0.0-preview.20261215a';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -136,6 +135,13 @@ async function POST(p, b) {
 }
 function onExpired() { setTok(''); showLogin('登录已失效，请重新登录'); }
 const esc = (s) => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+/* 选项正文：题库里部分选项的 label/html 就是字母本身（如 {"key":"A","label":"A","html":"A"}），
+   左侧已有 <span class="k">A</span> 字母徽标，正文再显示一次会变成「A A」重复字母。
+   这里当正文恰好等于选项 key 时留空，只保留左侧字母徽标。（纯显示修正，不碰判分） */
+function optBody(o) {
+  const raw = String(o.html || esc(o.label || '') || '').trim();
+  return raw === String(o.key || '') ? '' : raw;
+}
 /* 视图容器：所有 viewXxx 都往这里写。外层 #app 只负责宽度与内边距，
    代看时的只读条 / 实时卡（#coach-shell）挂在它上面，因此不会被视图重绘冲掉。 */
 const app = document.getElementById('app-body');
@@ -466,12 +472,41 @@ async function hydrateSession(o) {
   let r;
   try { r = await POST('/api/session/cards', { ids, mode: o.mode || '' }); }
   catch (e) { return null; }
-  const cards = (r && r.cards) || [];
+  const all = (r && r.cards) || [];
+  if (!all.length) return null;
+  // 已被丢弃的题不能回到续做队列：另一台设备 / 详情页丢弃后，旧快照里可能还留着它。
+  // 按原 qids 顺序算清「当前题号之前被剔掉几道」，再把题号收进有效范围。
+  const origIds = (o.qids && o.qids.length) ? o.qids.map(String) : all.map(c => String(c.id));
+  const oldIdx = Math.max(0, +o.idx || 0);
+  const before = new Set(origIds.slice(0, oldIdx));
+  const cards = all.filter(c => !c.dropped);
   if (!cards.length) return null;
-  // 题库里删过题时，取回来的题会比快照少：题号与题目对不上就把当前题号收进有效范围
+  const droppedBefore = all.filter(c => c.dropped && before.has(String(c.id))).length;
   const n = cards.length;
-  const idx = Math.min(Math.max(0, +o.idx || 0), n - 1);
+  const idx = Math.min(Math.max(0, oldIdx - droppedBefore), n - 1);
   return Object.assign({}, o, { queue: cards, qcount: n, idx });
+}
+/* 本机快照带完整题干，不经过 hydrateSession：恢复前先向账号要一份已丢弃 qid 清单，
+   把队列里的丢弃题剔掉（丢弃题在练习里已被排除，留在队列里就是「点开也做不了」）。 */
+async function filterDroppedSession(o) {
+  if (!o || !o.queue || !o.queue.length || !ME || !tok() || VIEWAS) return o;
+  let qids = null;
+  try {
+    const r = await API('/api/discarded');
+    if (r && Array.isArray(r.qids)) qids = new Set(r.qids.map(String));
+  } catch (e) { return o; }
+  if (!qids || !qids.size) return o;
+  const oldIdx = Math.max(0, +o.idx || 0);
+  let before = 0, removed = 0;
+  const queue = o.queue.filter((c, i) => {
+    const bad = c && qids.has(String(c.qid));
+    if (bad) { removed++; if (i < oldIdx) before++; }
+    return !bad;
+  });
+  if (!removed) return o;
+  if (!queue.length) return Object.assign({}, o, { queue: [], qcount: 0, idx: 0 });
+  const idx = Math.min(Math.max(0, oldIdx - before), queue.length - 1);
+  return Object.assign({}, o, { queue, qcount: queue.length, idx });
 }
 async function resumeSession() {
   let o = loadSession();
@@ -479,12 +514,15 @@ async function resumeSession() {
   if (!o.queue || !o.queue.length) {
     loading('恢复上次进度…');
     try { o = await hydrateSession(o); } catch (e) { o = null; }
-    if (!o) {
-      clearSession();
-      toast('上次进度恢复失败，请重新开始');
-      nav().catch(() => { });
-      return;
-    }
+  } else {
+    o = await filterDroppedSession(o);
+    if (o && (!o.queue || !o.queue.length)) o = null;
+  }
+  if (!o) {
+    clearSession();
+    toast('上次的进度已失效，请重新开始');
+    nav().catch(() => { });
+    return;
   }
   applySession(o);
 }
@@ -745,7 +783,7 @@ function syncWorkspaceSignature() {
   const text = workspacePrefs?.signature || '';
   signature.hidden = profile.disabled || !(image || text);
   signature.innerHTML = signature.hidden ? '' : `${image ? `<img src="${image}" alt="">` : ''}${text ? `<span>${esc(text)}</span>` : ''}`;
-  const name = ME?.name || ME?.username || '考公脑库';
+  const name = ME?.name || ME?.username || '时习之';
   profile.setAttribute('aria-label', profile.disabled ? name : `${name}，编辑昵称和签名`);
   profile.title = profile.disabled ? name : '编辑昵称和签名';
 }
@@ -2890,7 +2928,7 @@ function renderOptions() {
     const picked = S.answers[c.id] || '';
     box.innerHTML = (c.options && c.options.length) ? `<div class="opts">` + c.options.map(o => `
       <div class="opt ${picked === o.key ? 'sel' : ''}" data-key="${o.key}" role="button" tabindex="0" aria-pressed="${picked === o.key}">
-        <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+        <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
         ${picked === o.key ? '<span class="opt-picked">已选</span>' : ''}
       </div>`).join('') + `</div>` : '';
     box.querySelectorAll('.opt').forEach(el => bindPick(el, () => deferredChoose(el.dataset.key)));
@@ -2903,7 +2941,7 @@ function renderOptions() {
     box.innerHTML = `
       <div class="opts rev-opts">` + opts.map(o => `
         <div class="opt" data-key="${o.key}" role="button" tabindex="0" aria-pressed="false">
-          <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+          <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
         </div>`).join('') + `</div>
       <p class="sub rev-pick-tip">按 1 / 2 / 3 / 4 选 A / B / C / D · 作答后再按 1 / 2 / 3 / 4 选掌握程度，选完自动下一题</p>`;
     box.querySelectorAll('.opt').forEach(el => bindPick(el, () => revPick(el.dataset.key)));
@@ -2914,7 +2952,7 @@ function renderOptions() {
       if (o.is_answer) cls += ' ans-key' + (S.chosen === o.key ? ' correct' : '');
       else if (S.chosen === o.key) cls += ' wrong';
       return `<div class="${cls}">
-        <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+        <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
         ${o.is_answer ? '<span class="ans-badge" style="color:var(--ok);font-weight:800">✔ 正确</span>'
           : (S.chosen === o.key ? '<span style="color:var(--bad);font-weight:800">✗ 你选</span>' : '')}
       </div>`;
@@ -2929,7 +2967,7 @@ function renderOptions() {
       }
       const clickable = (answerable && S.phase === 'question');
       return `<div class="${cls}" ${clickable ? `data-key="${o.key}"` : ''}>
-        <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+        <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
         ${S.phase === 'answer' && o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔ 正确</span>' : ''}
       </div>`;
     }).join('') + `</div>`;
@@ -4445,7 +4483,7 @@ function analysisPage(rows, filter, pos, ctx) {
       ${c.material ? `<details class="material-wrap"><summary style="cursor:pointer;color:var(--brand);margin-bottom:8px">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
       <div class="stem">${c.stem || '<i>（题干为图片，见下方选项）</i>'}</div>
       <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''} ${r.chosen === o.key && o.is_answer ? 'correct' : ''} ${r.chosen === o.key && !o.is_answer ? 'wrong' : ''}">
-        <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+        <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
         ${o.is_answer ? '<span class="opt-picked ok">正确答案</span>' : (r.chosen === o.key ? '<span class="opt-picked bad">你的选择</span>' : '')}
       </div>`).join('')}</div>
       <div class="qtools" style="margin-top:14px">
@@ -4728,6 +4766,9 @@ async function viewBrowse(extra) {
   const go = () => goBrowse({
     module: bankView ? '' : val('b-mod'), category: bankView ? '' : val('b-cat'),
     region: bankView ? '' : val('b-region'), year: bankView ? '' : val('b-year'),
+    // 考点名：输入框里是库中完整考点值（考点导航/薄弱考点点进来会回填）→ 服务端精确匹配，
+    // 题数与考点卡片一致；手输片段/关键词时服务端自动退回 LIKE 模糊匹配。
+    // 换别的筛选条件时保留当前输入值，要取消点页头「限定考点」横幅里的「清除」。
     q: val('b-q'), kadian: bankView ? '' : val('b-kd'),
     bank: f.bank, group: bankView ? val('b-group') : '', only: f.only, page: 1,
   });
@@ -4768,11 +4809,12 @@ async function viewBrowse(extra) {
       ${fac.regions.map(r => `<option ${f.region === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></label>
     <label class="fld">年份<select id="b-year"><option value="">全部</option>
       ${fac.years.map(y => `<option ${f.year === y ? 'selected' : ''}>${esc(y)}</option>`).join('')}</select></label>
-    <label class="fld">考点名<input id="b-kd" size="16" value="${esc(f.kadian)}"></label>`}
+    <label class="fld">考点名<input id="b-kd" size="16" placeholder="完整考点名精确 / 片段模糊" value="${esc(f.kadian)}"></label>`}
     <label class="fld">关键词<input id="b-q" size="18" placeholder="关键字" value="${esc(f.q)}"></label>
     <button class="btn" id="b-go">应用筛选</button>
     </div>
   </section>
+  ${(f.kadian && !bankView) ? `<div class="workspace-panel" style="margin-bottom:12px">🎯 限定考点：<b>${esc((f.kadian || '').split('/').pop())}</b>（共 ${res.total.toLocaleString()} 题 · 完整考点名精确匹配，片段按模糊匹配）<a class="linkback" href="#/browse" style="margin-left:10px">清除</a></div>` : ''}
   <div class="workspace-panel-head browse-result-head"><h2>题目列表</h2><span class="sub">匹配 ${res.total.toLocaleString()} 题</span></div>
   ${res.rows.length ? `<div class="card tbl-wrap cards workspace-table" tabindex="0" role="region" aria-label="题目列表"><table><thead><tr>
     <th>${bankView ? groupLabel + ' / 题号' : '考点 / 大类'}</th>
@@ -4962,7 +5004,7 @@ async function viewDetail(id, from) {
   ${c.material ? `<details open class="material-wrap"><summary style="cursor:pointer;color:var(--brand);margin-bottom:8px">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
   <div class="stem">${c.stem}</div>
   <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''}">
-    <span class="k">${o.key}</span><span class="body">${o.html || esc(o.label)}</span>
+    <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
     ${o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔</span>' : ''}</div>`).join('')}</div>
   <div class="answer-line right">正确答案：${esc(c.answer)}${ansHistHtml(c, '')}</div>
   ${noteBox(c)}
@@ -6320,7 +6362,7 @@ async function viewSettings() {
     </div>
   </div>
   </div></section>
-  <footer class="settings-footer"><span>考公脑库 · ${BOOT.total.toLocaleString()} 道试题</span><span>${APP_VER}</span></footer>
+  <footer class="settings-footer"><span>时习之 · ${BOOT.total.toLocaleString()} 道试题</span><span>${APP_VER}</span></footer>
   </div></div></div>`;
   const categoryButtons = [...app.querySelectorAll('[data-setting-target]')];
   const markCategory = id => categoryButtons.forEach(button => {
@@ -6836,25 +6878,34 @@ function paperVariant(name) {
   return '';
 }
 
+/* 每套试卷的已学习 / 未学习题数：服务端按 srs_live 口径算好 learned，
+   未学习 = 可学题数（items，缺省回退 total）− 已学习。旧接口没有 learned 时返回空串，不误报成 0。 */
+function paperStudyCounts(p) {
+  const total = Math.max(0, Math.trunc(Number(p.items) || Number(p.total) || 0));
+  const learned = Math.min(total, Math.max(0, Math.trunc(Number(p.learned) || 0)));
+  const unlearned = p.unlearned == null
+    ? Math.max(0, total - learned)
+    : Math.min(total - learned, Math.max(0, Math.trunc(Number(p.unlearned) || 0)));
+  return { total, learned, unlearned: Math.max(0, unlearned) };
+}
+function paperStudyHtml(p, cls = 'paper-study-line') {
+  if (p.learned == null) return '';
+  const c = paperStudyCounts(p);
+  return `<small class="${cls}">已学习 <b>${hubCount(c.learned)}</b> 题 · 未学习 <b>${hubCount(c.unlearned)}</b> 题</small>`;
+}
+
 /* 「全部题库」：只列年份，不在这里铺试卷——点某一年到试卷页按年筛选。
    一年一行（19 套 · 1,440 题 · 3 套可整卷），要具体卷名去「模拟考试习题」。
-   2026-11-30：原「锁定试卷管理」面板并入这里——筛选按钮右侧就是锁定入口，
-   每套已锁定试卷在「整卷作答」左边显示锁图标，点一下解除/加锁。 */
+   试卷锁定入口已挪到「模拟考试习题」的完整试卷卡片上（viewPapers）。 */
 function bankYearHtml(data) {
   const rows = data.rows || [];
-  const admin = !!(ME && ME.role === 'admin');
   const filter = data.filter || 'all';
-  const lockedRows = rows.filter(p => p.locked);
   const tools = `<div class="bank-paper-tools">
     <div class="seg bank-paper-filter" role="group" aria-label="试卷完整度">
       <button type="button" class="seg-btn ${filter === 'complete' ? 'on' : ''}" data-filter="complete">完整试卷</button>
       <button type="button" class="seg-btn ${filter === 'incomplete' ? 'on' : ''}" data-filter="incomplete">不完整试卷</button>
       <button type="button" class="seg-btn ${filter === 'all' ? 'on' : ''}" data-filter="all">全部试卷</button>
     </div>
-    ${admin ? `<div class="paper-lock-tools">
-      <span class="paper-lock-count">已锁定 ${lockedRows.length} 套</span>
-      ${lockedRows.length ? '<button type="button" class="btn sm ghost" data-lock-all="0">全部解除</button>' : ''}
-    </div>` : ''}
   </div>`;
   if (!rows.length) return `${tools}<p class="hub-data-message">题库里还没有登记试卷。</p>`;
   const byYear = new Map();
@@ -6870,59 +6921,35 @@ function bankYearHtml(data) {
     if (!list.length) return '';
     const total = list.reduce((n, p) => n + (Number(p.items) || Number(p.total) || 0), 0);
     const ready = list.filter(p => p.complete).length;
+    const withProgress = list.filter(p => p.learned != null);
+    const studied = withProgress.reduce((n, p) => n + paperStudyCounts(p).learned, 0);
+    const unstudied = withProgress.reduce((n, p) => n + paperStudyCounts(p).unlearned, 0);
+    const progress = withProgress.length ? ` · 已学习 ${hubCount(studied)} 题 · 未学习 ${hubCount(unstudied)} 题` : '';
     return `<li><details class="bank-year-details" data-year="${esc(year)}"${opened.includes(year) ? ' open' : ''}><summary class="bank-year-row">
       <span class="bank-year-title">${esc(year)}${year === '更早' ? '' : ' 年'}</span>
-      <small>${list.length} 套 · ${hubCount(total)} 题${ready ? ` · ${ready} 套完整` : ''}</small>
+      <small>${list.length} 套 · ${hubCount(total)} 题${ready ? ` · ${ready} 套完整` : ''}${progress}</small>
       ${uiIcon('arrow')}
     </summary><div class="bank-year-papers">${list.map(p => `<article class="bank-paper-row">
-      <span><strong>${esc(p.name)}</strong><small>${p.complete ? `完整试卷 · ${p.total} 题` : `不完整 · ${p.items || 0}/${p.total || 0} 题`} · ${p.minutes} 分钟${p.locked ? ' · 已锁定日常练习' : ''}</small></span>
+      <span><strong>${esc(p.name)}</strong><small>${p.complete ? `完整试卷 · ${p.total} 题` : `不完整 · ${p.items || 0}/${p.total || 0} 题`} · ${p.minutes} 分钟${p.locked ? ' · 已锁定日常练习' : ''}</small>${paperStudyHtml(p, 'bank-paper-study')}</span>
       <span class="bank-paper-actions">
-        ${admin ? `<button type="button" class="paper-lock-btn${p.locked ? ' is-locked' : ''}" data-paper-lock="${esc(p.id)}" data-locked="${p.locked ? 1 : 0}" aria-pressed="${p.locked ? 'true' : 'false'}" title="${p.locked ? '已锁定：这套卷的题不进日常新题，点此解除' : '锁定：这套卷的题不进日常新题（仍可整卷作答）'}">${uiIcon(p.locked ? 'lock' : 'unlock')}<span class="sr-only">${p.locked ? '解除锁定' : '锁定这套试卷'}</span></button>` : (p.locked ? `<span class="paper-lock-mark" title="已锁定日常练习">${uiIcon('lock')}</span>` : '')}
         ${p.complete ? `<button type="button" class="btn sm ok" data-paper="${esc(p.id)}" data-type="${esc(p.exam_type)}">整卷作答</button>` : ''}
       </span>
     </article>`).join('')}</div></details></li>`;
   }).filter(Boolean).join('')}</ul>`;
 }
 function bindPaperYearFilter(panel, data) {
-  const admin = !!(ME && ME.role === 'admin');
-  // 重绘前记住展开了哪些年份：加锁/解锁后列表不该整片收起
+  // 重绘前记住展开了哪些年份：切筛选后列表不该整片收起
   const openYears = () => [...panel.querySelectorAll('.bank-year-details[open]')].map(d => d.dataset.year).filter(Boolean);
   const rerender = (extra = {}) => {
     const next = { ...data, open: openYears(), ...extra };
     panel.innerHTML = bankYearHtml(next);
     bindPaperYearFilter(panel, next);
   };
-  const refresh = async () => {
-    try {
-      const fresh = await API('/api/exam/papers');
-      rerender({ ...fresh, filter: data.filter || 'all' });
-    } catch (e) {
-      rerender();
-    }
-  };
   panel.querySelectorAll('[data-filter]').forEach(btn => btn.onclick = () => rerender({ filter: btn.dataset.filter }));
   panel.querySelectorAll('[data-paper]').forEach(btn => btn.onclick = () => {
     const paper = (data.rows || []).find(row => String(row.id) === btn.dataset.paper);
     if (paper) startSession({ mode: 'exam', examType: paper.exam_type, paper: paper.id, answerMode: 'deferred', title: paper.name });
   });
-  if (!admin) return;
-  const lock = async (papers, locked, trigger) => {
-    if (!papers.length) { toast('没有可操作的试卷'); return; }
-    if (trigger) trigger.disabled = true;
-    try {
-      await POST('/api/admin/paper/lock', { papers, locked });
-      toast(locked ? `已锁定 ${papers.length} 套试卷：不再进入日常新题` : `已解除 ${papers.length} 套试卷锁定`);
-      await refresh();
-    } catch (e) {
-      if (trigger) trigger.disabled = false;
-      toast('操作失败：' + (e.message || e));
-    }
-  };
-  panel.querySelectorAll('[data-paper-lock]').forEach(btn => {
-    btn.onclick = () => lock([btn.dataset.paperLock], btn.dataset.locked !== '1', btn);
-  });
-  const all = panel.querySelector('[data-lock-all]');
-  if (all) all.onclick = () => lock((data.rows || []).filter(p => p.locked).map(p => String(p.id)), false, all);
 }
 
 /* 「个性化题库」：自己建的按题库作答；共享题集单独一组，可练不可删。 */
@@ -6990,7 +7017,7 @@ function bankHubHtml() {
     ${hubPanel('hub-bank-summary', '题库概况', '', '<div id="hub-bank-overview" class="hub-data" aria-live="polite">加载中…</div>')}
   </div>
   ${hubPanel('hub-all-banks', '全部题库', '',
-    '<p class="hub-muted bank-panel-note">按年份分组；可筛选完整、不完整或全部试卷。锁定的试卷不进入日常新题，仍可整卷作答。</p><div id="hub-year-data" class="hub-data" aria-live="polite">加载中…</div>')}
+    '<p class="hub-muted bank-panel-note">按年份分组，展开年份即可看到每套试卷小字显示的已学习 / 未学习题数；可筛选完整、不完整或全部试卷。锁定的试卷不进入日常新题，仍可整卷作答。</p><div id="hub-year-data" class="hub-data" aria-live="polite">加载中…</div>')}
   ${hubPanel('hub-my-banks', '个性化题库',
     '<button type="button" class="btn sm" data-bank-new>新建题库</button>',
     '<p class="hub-muted bank-panel-note">把一套试卷收进来，或粘贴题号清单自建；建好后可在「练习新题」里只练这个题库。</p><div id="hub-my-bank-data" class="hub-data" aria-live="polite">加载中…</div>')}
@@ -7258,16 +7285,20 @@ async function viewPapers() {
   loading('加载试卷…');
   let data;
   try { data = await API('/api/exam/papers'); } catch (e) { return fatal(e); }
+  const admin = !!(ME && ME.role === 'admin');
   let filter = 'all';
   const yearFilter = new URLSearchParams(location.hash.split('?')[1] || '').get('year') || '';
-  const rows = (data.rows || []).filter(x => x.complete);
-  const complete = rows;
+  let rows = (data.rows || []).filter(x => x.complete);      // 这里只列完整试卷：锁定入口也只放在完整试卷上
   app.innerHTML = `<div class="folio workspace papers-page">
     ${workspaceHead('模拟考试习题', '按试卷拆分，整卷作答；题量与题库共用。', '#/bank', '题库')}
     <section class="workspace-panel paper-summary">
       <div class="paper-summary-facts">
-        <div><span>完整试卷</span><strong>${complete.length}</strong></div>
+        <div><span>完整试卷</span><strong id="paper-complete-count">${rows.length}</strong></div>
       </div>
+      ${admin ? `<div class="paper-lock-tools">
+        <span class="paper-lock-count" id="paper-locked-count"></span>
+        <button type="button" class="btn sm ghost" id="paper-unlock-all" hidden>全部解除</button>
+      </div>` : ''}
       <div class="seg" id="paper-filter" role="radiogroup" aria-label="试卷类型">
         <button type="button" class="seg-btn on" data-v="all" role="radio" aria-checked="true">全部</button>
         <button type="button" class="seg-btn" data-v="guokao" role="radio" aria-checked="false">国考</button>
@@ -7278,6 +7309,32 @@ async function viewPapers() {
     <div id="paper-list" aria-live="polite"></div>
   </div>`;
   const list = app.querySelector('#paper-list');
+  const syncSummary = () => {
+    const completeEl = app.querySelector('#paper-complete-count');
+    if (completeEl) completeEl.textContent = String(rows.length);
+    const lockedN = rows.filter(x => x.locked).length;
+    const lc = app.querySelector('#paper-locked-count');
+    if (lc) lc.textContent = `已锁定 ${lockedN} 套`;
+    const ua = app.querySelector('#paper-unlock-all');
+    if (ua) ua.hidden = !lockedN;
+  };
+  const lock = async (papers, locked, trigger) => {
+    if (!papers.length) { toast('没有可操作的试卷'); return; }
+    if (trigger) trigger.disabled = true;
+    try {
+      await POST('/api/admin/paper/lock', { papers, locked });
+      toast(locked ? `已锁定 ${papers.length} 套试卷：不再进入日常练习` : `已解除 ${papers.length} 套试卷锁定`);
+      try {
+        const fresh = await API('/api/exam/papers');
+        rows = (fresh.rows || []).filter(x => x.complete);
+      } catch (e) { /* 刷新失败仍重画旧数据，用户可再点一次 */ }
+      syncSummary();
+      draw();
+    } catch (e) {
+      if (trigger) trigger.disabled = false;
+      toast('操作失败：' + (e.message || e));
+    }
+  };
   const draw = () => {
     let picked = filter === 'all' ? rows : rows.filter(x => x.exam_type === filter);
     if (yearFilter) picked = picked.filter(x => String(x.year || '') === String(yearFilter));
@@ -7288,15 +7345,18 @@ async function viewPapers() {
       .map(([year, group]) => `<section class="paper-year">
         <h2>${esc(year)} 年<span>${group.length} 套</span></h2>
         <div class="paper-grid">${group.map(p => {
-          const missing = Math.max(0, (+p.total || 0) - (+p.items || 0));
-          const state = p.complete ? `<span class="tag ok">完整 ${p.total} 题</span>`
-            : p.imported ? `<span class="tag warn">缺 ${missing} 题</span>` : '<span class="tag warn">未校验完整度</span>';
-          return `<article class="paper-card">
-            <div class="paper-card-top">${state}${p.locked ? '<span class="tag warn">已锁定日常练习</span>' : ''}<small>${p.minutes} 分钟</small></div>
+          const lockBtn = admin
+            ? `<button type="button" class="paper-lock-btn${p.locked ? ' is-locked' : ''}" data-paper-lock="${esc(p.id)}" data-locked="${p.locked ? 1 : 0}" aria-pressed="${p.locked ? 'true' : 'false'}" title="${p.locked ? '已锁定：这套卷的题不进日常练习，点此解除' : '锁定：这套卷的题不进日常练习（仍可整卷作答）'}">${uiIcon(p.locked ? 'lock' : 'unlock')}<span class="sr-only">${p.locked ? '解除锁定' : '锁定这套试卷'}</span></button>`
+            : (p.locked ? `<span class="paper-lock-mark" title="已锁定日常练习">${uiIcon('lock')}</span>` : '');
+          return `<article class="paper-card${p.locked ? ' is-locked' : ''}">
+            <div class="paper-card-top"><span class="tag ok">完整 ${p.total} 题</span>${p.locked ? '<span class="tag warn">已锁定日常练习</span>' : ''}<small>${p.minutes} 分钟</small></div>
             <strong>${esc(p.name)}</strong>
             <small>${esc(p.region || '')}${p.year ? ' · ' + esc(p.year) : ''} · 共 ${p.items || 0} 题</small>
-            <button type="button" class="btn sm ${p.complete ? 'ok' : ''}" data-paper="${esc(p.id)}" data-type="${esc(p.exam_type)}" ${p.complete ? '' : 'disabled'}>
-              ${p.complete ? '整卷作答' : '题目未补齐'}</button>
+            ${paperStudyHtml(p, 'paper-study-line')}
+            <div class="paper-card-actions">
+              <button type="button" class="btn sm ok" data-paper="${esc(p.id)}" data-type="${esc(p.exam_type)}">整卷作答</button>
+              ${lockBtn}
+            </div>
           </article>`;
         }).join('')}</div>
       </section>`).join('');
@@ -7306,8 +7366,14 @@ async function viewPapers() {
       startSession({ mode: 'exam', examType: btn.dataset.type, paper: paper.id,
         answerMode: 'deferred', title: paper.name });
     });
+    list.querySelectorAll('[data-paper-lock]').forEach(btn => btn.onclick = () => {
+      lock([btn.dataset.paperLock], btn.dataset.locked !== '1', btn);
+    });
   };
+  syncSummary();
   draw();
+  const ua = app.querySelector('#paper-unlock-all');
+  if (ua) ua.onclick = () => lock(rows.filter(x => x.locked).map(x => String(x.id)), false, ua);
   app.querySelectorAll('#paper-filter .seg-btn').forEach(btn => btn.onclick = () => {
     filter = btn.dataset.v;
     app.querySelectorAll('#paper-filter .seg-btn').forEach(x => {
@@ -7563,6 +7629,13 @@ async function viewCoach() {
   ${encHtml(enc.items)}
   <p class="sub" id="co-updated" style="margin-top:14px"></p></div>`;
   app.querySelectorAll('[data-pushback]').forEach(b => b.onclick = () => openPushDialog(+b.dataset.pushback, '', '把这道题推回去', b.dataset.to || ''));
+  app.querySelectorAll('[data-pushdo]').forEach(b => b.onclick = async () => {
+    const qn = +b.dataset.pushdo;
+    if (!qn) return;
+    try { await POST('/api/push/read', { id: +b.dataset.pid }); } catch (e) { }
+    // 走与普通练习同一个答题入口：先作答，判分后才显示正确答案与解析
+    startSession({ mode: 'ids', ids: [qn], size: 1, title: '陪伴者推题' });
+  });
 
   const codeEl = document.getElementById('co-code');
   document.getElementById('co-code-save').onclick = async () => {
@@ -7626,7 +7699,12 @@ function pushRow(x, dir) {
   const stem = esc((x.stem || '').slice(0, 46));
   const t = agoIso(x.ts);
   const dot = (dir === 'in' && !x.read_ts) ? '<span class="push-new">NEW</span>' : '';
-  const openBtn = x.qn ? `<a class="btn ghost" href="#/detail?id=${x.qn}">看这题</a>` : '';
+  // 收到的推题：像正常答题一样先做题、再显示答案与解析，不直接跳到带答案的详情页
+  const openBtn = x.qn
+    ? (dir === 'in'
+        ? `<button type="button" class="btn ok" data-pushdo="${x.qn}" data-pid="${x.id}">▶ 做题</button>`
+        : `<a class="btn ghost" href="#/detail?id=${x.qn}">看这题</a>`)
+    : '';
   const pushBack = (dir === 'in' && x.qn) ? `<button class="btn" data-pushback="${x.qn}" data-to="${esc(x.from_uid || '')}">↩ 推回去</button>` : '';
   return `<div class="push-row" data-pid="${x.id}">
     <div class="push-main">
@@ -7661,7 +7739,7 @@ function tLiveHtml(live, name, uid) {
     const k = String(o.key || '').toUpperCase();
     const on = k && k === choice;
     return `<div class="tlive-opt${on ? ' on' : ''}"><span class="k">${esc(k)}</span>
-      <span class="b">${o.html || esc(o.label || '')}</span>${on ? '<span class="tlive-pick">陪读选</span>' : ''}</div>`;
+      <span class="b">${optBody(o)}</span>${on ? '<span class="tlive-pick">陪读选</span>' : ''}</div>`;
   }).join('')}</div>` : '';
   return `<div class="tstu-top"><b>${esc(name || '')} 正在答题</b><span class="live-dot on"><i></i>实时</span></div>
     <div class="tlive-row">
@@ -7725,7 +7803,7 @@ async function tQPop(uid, opt) {
         : isAns ? '<span class="tq-tag ok">正确答案</span>'
           : mine ? '<span class="tq-tag bad">陪读选择</span>' : '';
       return `<div class="${cls}"><span class="k">${esc(k)}</span>
-        <span class="body">${o.html || esc(o.label)}</span>${tag}</div>`;
+        <span class="body">${optBody(o)}</span>${tag}</div>`;
     }).join('');
     document.getElementById('tq-body').innerHTML = `
       <div class="qhead">
@@ -8188,7 +8266,7 @@ function syncUserChip() {
   el.setAttribute('aria-label', ME ? `切换账号，当前账号：${nm}` : '登录或新建账号');
   el.title = ME ? '切换账号' : '登录或新建账号';
   const brandName = document.getElementById('brand-name');
-  brandName.textContent = nm || '考公脑库';
+  brandName.textContent = nm || '时习之';
   const brand = brandName.closest('.brand');
   brand.querySelector('.brand-mark').textContent = nm ? (Array.from(nm.trim())[0] || '户') : '考';
   syncWorkspaceSignature();
@@ -8207,7 +8285,7 @@ function showLogin(msg) {
   box.className = 'modal-mask auth-mask';
   box.innerHTML = `<div class="modal card auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
     <div class="auth-heading"><span class="brand-mark" aria-hidden="true">考</span><div>
-      <h2 id="auth-title">考公脑库</h2><p>登录后可在不同设备继续学习</p>
+      <h2 id="auth-title">时习之</h2><p>登录后可在不同设备继续学习</p>
     </div></div>
     ${msg ? `<p class="auth-notice" role="status">${esc(msg)}</p>` : ''}
     <div class="auth-tabs" aria-label="账号操作">

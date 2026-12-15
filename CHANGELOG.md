@@ -1,7 +1,78 @@
-# 更新日志
+# 时习之 · Shixizhi 更新日志
+
+本项目面向多端学习与复习；当前以行测练习为主要内容，未来规划见 [版本规划](docs/未来开发规划.md)。历史版本沿用当时的版本号与产品称呼。
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)：`主版本.次版本.修订号`。
 本文件记录每个版本的**用户可感知变化**、**问题根因**与**升级注意事项**。
+
+## re1.2.0 — 2026-12-15
+
+### 追加（构建号 re1.2.0-preview.20261215b）：全部题库每套试卷小字显示已学习 / 未学习题数
+
+#### 更新说明（应用内公告原文）
+
+```
+新增：全部题库展开年份后，每套试卷下方用小字显示已学习 / 未学习题数，年份行同步汇总；模拟考试习题的完整试卷卡片也显示同样的进度；
+新增：模拟考试习题的完整试卷卡片上可直接锁定或解除锁定，锁定后整套试卷不再进入日常练习；
+优化：陪伴圈收到的推题改为先作答再显示答案与解析；暗色模式下答对/答错的选项改用深色底与高对比文字；
+修复：复习计划里题库已不存在的残留进度不再计入待复习，已丢弃的题也不会再出现在续做进度里。
+刷新页面即可生效。
+```
+
+- **口径**：已学习 = `srs` 中 `status!='new'`、题目仍在 `qdb.questions` 且未被 `discarded` 的题数，与 `/api/stats` 的 `learned` 使用同一个 `srs_live()` 口径；未学习 = 可学题数（`items`，缺省回退 `total`）− 已学习，结果钳制在 0..items。同一道题出现在多套导入卷时（如 2026 国考副省级 / 地市级 / 行政执法卷共用题目），每套卷各自计入该题，因此各卷 `learned` 之和可能大于 `/api/stats` 的全局去重 `learned`，这是按卷统计的预期语义。
+- **后端**：`server.py` 新增 `paper_learned_counts(uid)`——两条聚合 SQL 分别按 `qdb.paper_items.paper_id`（导入卷）与 `qdb.questions.paper`（内置卷）统计有效已学题数；`exam_paper_list(..., uid="")` 每行新增 `learned` / `unlearned` 字段（导入卷与内置卷同名时优先取导入清单口径，仅导入卷走 `paper_items`）；`/api/exam/papers` 传入 `need_uid(token)`，代看视角自动统计被查看账号，未传 uid 的内部调用保持 `learned=0` 兼容。`APP_RELEASE_NOTES` 顶部加入本次公告行。
+- **前端**：`static/app.js` 新增 `paperStudyCounts` / `paperStudyHtml`；`bankYearHtml` 在每套试卷行的题量说明下方追加 `<small class="bank-paper-study">已学习 N 题 · 未学习 M 题</small>`，年份行汇总同步显示筛选后各卷之和（随「完整 / 不完整 / 全部」筛选变化）；`viewPapers` 的完整试卷卡片也显示同样一行；旧版服务端未返回 `learned` 时返回空串，不误报成 0；`bankHubHtml` 面板说明更新。`static/style.css` 为 `.bank-paper-study` / `.paper-study-line` 补数字等宽与加粗；版本升至 `re1.2.0-preview.20261215b`（`static/index.html` 4 处引用与 `static/app.js` 的 `APP_VER` 同步）。
+- **验证**：
+  - 单测：`PYTHONUTF8=1 python -m unittest tests.test_p2_runtime tests.test_sm2_intervals tests.test_viewas_accuracy` → 52 个测试全部通过。新增 `PaperStudyProgressTest` 3 条：`srs_live` 口径聚合（排除 `new`、`discarded`、孤儿 qid 并区分账号）、`exam_paper_list` 对同名导入卷 / 内置卷 / 仅导入卷返回 `learned`/`unlearned`、Node 运行 `bankYearHtml` 校验试卷行小字、年份汇总、筛选联动、边界值与旧接口无 `learned` 不渲染，并断言 `viewPapers` 卡片接入 `paperStudyHtml`。
+  - 隔离冒烟（临时目录 `KAOGONG_USER_DB` + 随机端口启动真实 `server.py`，未触碰 `dev-data/`、`data/` 与题库文件）：临时账号注册后 `/api/exam/papers` 返回 329 行全部 `learned=0`、`unlearned=items`；向临时用户库注入真实进度（含 `discarded` 题与孤儿 qid）后逐卷核对 329 行均等于「该卷题目 ∩ 有效已学题」期望（2026 国考副省级 2/135、地市级 2/130、行政执法卷 2/130、天津市选调内置卷 1/142），`/api/stats` 的 `learned=3` 且排除了丢弃题与孤儿进度；`type=guokao` 返回 29 行均带字段并符合过滤；第二账号全部为 0；无 token 返回 401；`index.html` / `app.js` / `sw.js` 均为 `20261215b`；`/api/announcement` 含新公告。结束后服务已停止、临时目录已删除。
+  - 未做真实浏览器可视化实测；前端渲染逻辑以上述 Node 单测覆盖，页面实际观感需在浏览器中确认。
+
+### 追加（构建号 re1.2.0-preview.20261215a）：暗色错题配色、试卷锁定迁移、复习残留与陪伴者推题
+
+#### 更新说明（应用内公告原文）
+
+```
+新增：模拟考试习题的完整试卷卡片上可直接锁定或解除锁定，锁定后整套试卷不再进入日常练习；
+优化：陪伴圈收到的推题改为先作答再显示答案与解析；暗色模式下答对/答错的选项改用深色底与高对比文字；
+修复：复习计划里题库已不存在的残留进度不再计入待复习，已丢弃的题也不会再出现在续做进度里。
+刷新页面即可生效。
+```
+
+- **修复 1 · 暗色错题选项看不清**：错题解析的「你的选择」整块沿用日间浅粉底（`.opt.wrong` 写死 `oklch(96% ...)`）却配暗色主题的近白正文，文字几乎消失；`.opt.correct` 同类问题。此前只有 `.answer-sheet` 白色卷面内的暗色覆盖，解析页 / 错题回看用的是普通 `.opts`。补 `html[data-theme="dark"] .opt.correct/.wrong` 深色底 + 亮色描边，并给 `.tag.new/.learning/.review/.vbadge`、`.qtool.on`、`.mat-missing` 补暗色变体。验证：真实样式探针渲染并读计算样式——错题底 `oklch(0.29 0.045 27)` / 字 `rgb(237,241,232)`、正确项底 `oklch(0.28 0.035 152)`，截图确认对比清晰。
+- **新增 2 · 锁定试卷入口挪到「模拟考试习题」的完整试卷**：原来锁按钮挂在「全部题库」的年份列表里（混着不完整卷）。现在从 `bankYearHtml`/`bindPaperYearFilter` 移除锁定工具，在 `viewPapers`（只列完整试卷）每张卷卡上放锁 / 解锁按钮 + 顶部「已锁定 N 套 / 全部解除」，仅管理员可操作，普通账号看到锁标记。后端 `paper_lock_filter` 语义不变——已用于日常新题 / 智能复习补题 / 丢弃补题，锁定后正常练习抽不到这套卷的题。验证：本地服务管理员调 `/api/admin/paper/lock` → `/api/exam/papers` 的 `locked` 变 true、`/api/papers/locks` 列出；锁住 130 题的整卷后连抽 600 道新题命中 0，解锁恢复。
+- **修复 3 · 4 道复习题做不了**：线上只读查询实证——`/api/stats` 的 `learned=1083` 与 `by_module.learned` 合计 `1079` 差 4，`due_review` 也比 `due_by_module` 合计多 4；`/api/review/plan.today=70` 而 `/api/next?mode=review` 只返回 66 题。根因不是 `discarded`（18 条已丢弃与进行中快照 76 题无交集），而是 `srs` 里有 4 条题号已不在题库的孤儿进度：统计只查 `srs` 会计入，复习抽题要 JOIN `qdb.questions` 永远抽不到。修法：`srs_live()` 增加 `EXISTS (qdb.questions ...)` 题目存在性条件，统计与队列统一排除；启动新增 `purge_orphan_srs()` 清理孤儿 `srs`/`grade_undo` 行并从 `prefs.seen` 摘掉（保留 reviews 历史）。同时堵住丢弃题另一条残留路径：丢题后 `scrub_snapshot_qid()` 从账号侧 `practice_snapshots` 剔除该题并前移 `idx`（快照存的是题目自增 id，qid 与自增 id 都要匹配）；`/api/session/cards` 给每张卡带 `dropped` 标记，`hydrateSession()` 恢复云端骨架时过滤丢弃题并按剔除位置修正题号；新增 `GET /api/discarded`，本机快照恢复前 `filterDroppedSession()` 先剔除丢弃题，整组全丢弃则清空并提示重开。验证：单测覆盖 `srs_live` 排除孤儿 / 丢弃、`purge_orphan_srs` 只删孤儿并同步 seen、`scrub_snapshot_qid` 改 qids/idx 与删空骨架、`hydrateSession`/`filterDroppedSession`；本地服务注入「1 条真实 + 1 条孤儿」进度重启后 `learned=1, due_review=1`、孤儿行已删；丢题后快照 `[73,74,75] idx=2` 变 `[73,75] idx=1`，`/api/session/cards` 对应卡 `dropped=1`。
+- **优化 4 · 陪伴者推题先答题**：陪伴圈「收到的推题」原来「看这题」直接跳 `#/detail`，题干、正确答案和解析全部提前露出。现在收件箱改「▶ 做题」按钮，点击先标已读，再用 `startSession({mode:'ids', ids:[qn], size:1, title:'陪伴者推题'})` 复用普通答题页——先选选项，判分后才显示答案与解析；发出的记录仍保留「看这题」详情链接。验证：`/api/next?mode=ids` 返回卡片无 `answer` 字段、选项 `is_answer` 全为 false（不提前泄题），并新增推题入口静态回归。
+
+## re1.2.0 — 2026-12-05
+
+### 追加（构建号 re1.2.0-preview.20261205d）：总览「今日/历史」切换的选中块改为半透明
+
+#### 更新说明（应用内公告原文）
+
+```
+修复：总览卡片里「今日 / 历史」切换的选中块改成半透明底，卡片文字设为深色时不再糊成一团黑，两边都看得清；
+刷新页面即可生效。
+```
+
+- **根因**：`.folio-acc-tabs button.is-on` 写的是 `background:var(--folio-rail-ink);color:var(--study-tint)` —— 底色和字色都取自「卡片文字色」。文字色默认是浅色（白底深字，正常），但用户在「时长与背景设置」里把卡片文字切成深色后，`--folio-rail-ink` 变成 `#141816`，`--study-tint` 本身也是近黑的 `#182820`，于是**黑底黑字**，选中项只剩一个空墨块。
+- **修法**：选中块改用同一字色的半透明——底 `color-mix(in srgb,var(--folio-rail-ink) 30%,transparent)`、内描边 44%、字色回到 `--folio-rail-ink` 满值；未选中档压到 60% 透明左右，深浅两档都有明确的主次。外层胶囊容器也从写死的 `#ffffff1f` 换成同色 12%，深字模式下不再出现「白底黑字」的割裂。
+- **验证**：两套主题 × 两种卡片文字色渲染探针并读计算样式——浅字模式是 `color(srgb 1 1 1 / .3)` 白底白字、深字模式是 `color(srgb .078 .094 .086 / .3)` 黑半透明底黑字，两种都清晰可辨，选中/未选中对比明确。新增 `HeroAccTabsTest` 静态回归。
+
+## re1.2.0 — 2026-12-05
+
+### 追加（构建号 re1.2.0-preview.20261205c）：总览卡片的文字加上对比色阴影
+
+#### 更新说明（应用内公告原文）
+
+```
+优化：总览页的卡片文字多了一层向右下偏移的阴影——白字配黑影、黑字配白影，数字和标题看着更立体；
+刷新页面即可生效。
+```
+
+- **做法**：`text-shadow: 2px 2px 0` 硬阴影，颜色取原字的对比色（白字配黑影 `rgba(0,0,0,.55)`、黑字配白影 `rgba(255,255,255,.92)`），偏移 2px 落在右下，不模糊不加羽化，形成的是一道能看清的「边」而不是柔光。
+- **方向怎么定**：纸面卡片（`.card` / `.folio-widget`）的字色随主题反转——日间深字、夜间浅字，所以阴影方向也跟着主题换（`--ts-card`）。背景图卡片（`.folio-study`）的底色不随主题变，字色由用户设置里的「文字深浅」决定，于是按 `data-text-color` 分支：浅字配黑影、深字配白影，主按钮（浅底深字）单独反相。
+- **不该有影的地方**：进度条、掌握度色段、寄语胶囊这类色块没有文字，统一 `text-shadow:none`，否则整块会发脏。
+- **验证**：用真实类名与结构拼探针页，两套主题 × 两种文字色各渲一遍，并读 `getComputedStyle` 定量核对——白字（`rgb(242,245,243)`）对应 `rgba(0,0,0,.55) 2px 2px 0`，深字（`rgb(24,51,38)`）对应 `rgba(255,255,255,.92) 2px 2px 0`，色块为 `none`。新增 `DashboardTextShadowTest` 静态回归。
 
 ## re1.2.0 — 2026-12-05
 

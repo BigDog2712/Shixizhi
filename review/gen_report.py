@@ -88,7 +88,7 @@ fixrows = "".join(
 
 doc = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>考公脑库 · 疑点复核报告</title><style>
+<title>时习之 · 疑点复核报告</title><style>
 *{{box-sizing:border-box}}
 body{{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
 background:#0f1115;color:#e6e8ee;line-height:1.6}}
@@ -131,7 +131,7 @@ border-radius:10px;padding:14px 16px;margin-top:14px;font-size:13px;color:#c7cdd
 .note.good{{border-left-color:#4ade80}} .note.good b{{color:#4ade80}}
 code{{background:#1d2129;padding:2px 6px;border-radius:5px;font-size:12px}}
 </style></head><body><div class="wrap">
-<h1>考公脑库 · 疑点复核报告</h1>
+<h1>时习之 · 疑点复核报告</h1>
 <p class="sub">生成时间 {now} · 针对「官方解析可能存在疑点」标注的 {total:,} 道题 · 复核方式：互联网权威来源检索比对</p>
 
 <div class="cards">

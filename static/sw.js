@@ -1,4 +1,4 @@
-/* 考公脑库 · 版本自愈 Service Worker
+/* 时习之 · 版本自愈 Service Worker
  *
  * 背景：页面曾被下发 Cache-Control: public, max-age=86400，浏览器和 CDN 边缘节点
  * 都会把旧版本留 24 小时，导致"改完代码打开还是旧界面"、甚至页面卡在加载中。

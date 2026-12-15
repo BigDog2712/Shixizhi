@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Modified for kaogong-naoku-re1.0: 本项目新增脚本（不从上游继承）。
+# Modified for Shixizhi: 本项目新增脚本，不从早期参考项目继承。
 """生成导入题库元数据 qbanks.json（题库 → 自有分类 → 成员题目）。
 
 背景：题库合并只把题写进 kaogong.db.questions，合并后「这题属于哪个导入题库、

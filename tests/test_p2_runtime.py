@@ -480,11 +480,13 @@ def run_session_sync_js(function_names, store_init, test_body):
         "let REMOTE = null;",
         "let CARDS = [];",
         "let POST_BODY = null;",
+        "let DISCARDED = [];",
         "function sessionPushSoon() { PUSHES.push('push'); }",
-        "async function API() { return { ok: true, data: REMOTE, saved_at: '' }; }",
+        "async function API(p) { if (p && String(p).indexOf('/api/discarded') === 0) return { ok: true, qids: DISCARDED }; return { ok: true, data: REMOTE, saved_at: '' }; }",
         "async function POST(p, b) { POST_BODY = b; return { ok: true, cards: CARDS }; }",
         "globalThis.setRemote = v => { REMOTE = v; };",
         "globalThis.setCards = v => { CARDS = v; };",
+        "globalThis.setDiscarded = v => { DISCARDED = v; };",
         "globalThis.dump = () => ({ store: Array.from(store.entries()), pushes: PUSHES, postBody: POST_BODY });",
     ] + extracted)
     script = (
@@ -635,6 +637,377 @@ class MaterialFormulaLayoutTest(unittest.TestCase):
         self.assertIn("filter:brightness(0) invert(1)", css)
         # 全局 img 的白底/边框/内边距是给图表用的，套在行内公式上会凭空多出空隙
         self.assertIn('img[flag="tex"]{padding:0;border:0', css)
+
+
+class DashboardTextShadowTest(unittest.TestCase):
+    """总览卡片的文字阴影：影子取原字的对比色，向右下偏移 2px。"""
+
+    def test_shadow_is_opposite_color_and_offset_downright(self):
+        css = STYLE_CSS.read_text(encoding="utf-8")
+        # 白字配黑影、黑字配白影，两档方向都是「右下 2px 硬阴影」
+        self.assertIn("--ts-on-light: rgb(0 0 0 / .55)", css)
+        self.assertIn("--ts-on-dark:  rgb(255 255 255 / .92)", css)
+        self.assertIn(".dash.folio :is(.card,.folio-widget){text-shadow:2px 2px 0 var(--ts-card)}", css)
+        # 纸面卡片字色随主题反转，阴影方向必须跟着反，否则暗色下会变成「白字白影」等于没影
+        self.assertIn(".dash.folio .folio-study{text-shadow:2px 2px 0 var(--ts-on-light)}", css)
+        self.assertIn('.dash.folio .folio-study[data-text-color="dark"]{text-shadow:2px 2px 0 var(--ts-on-dark)}', css)
+        dark_block = re.search(r'html\[data-theme="dark"\]\{\s*--ts-card: var\(--ts-on-light\)', css)
+        self.assertIsNotNone(dark_block, "暗色主题没有把卡片阴影切到黑影")
+        # 进度条/色块朴素无字，跟着带阴影只会把整块弄脏
+        self.assertIn(".dash.folio :is(.mseg,.dash-track,.folio-goal-bar,.enc-badge,.tag){text-shadow:none}", css)
+
+
+class HeroAccTabsTest(unittest.TestCase):
+    """背景图卡片上的「今日/历史」切换：选中块不能是字色实心（深字模式下会黑底黑字）。"""
+
+    def test_selected_tab_uses_translucent_fill(self):
+        css = STYLE_CSS.read_text(encoding="utf-8")
+        self.assertNotIn("background:var(--folio-rail-ink);color:var(--study-tint)}", css,
+                         "选中块又用回字色实心：data-text-color=dark 时黑底黑字，整块糊掉")
+        self.assertIn(".folio-acc-tabs {display:inline-flex;padding:1px;border-radius:999px;background:color-mix(in srgb,var(--folio-rail-ink) 12%,transparent)}", css)
+        self.assertIn("background:color-mix(in srgb,var(--folio-rail-ink) 30%,transparent)", css)
+        self.assertIn("box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--folio-rail-ink) 44%,transparent)", css)
+        # 未选中档要弱一档，否则深浅两档都靠底块区分、看不出谁被选中
+        self.assertIn("color:color-mix(in srgb,var(--folio-rail-ink) 60%,transparent)", css)
+
+
+class DiscardedProgressTest(unittest.TestCase):
+    """丢弃题不能借道「云端骨架/本机快照」重新回到续做队列。"""
+
+    def test_hydrate_filters_dropped_cards_and_moves_index(self):
+        result = run_session_sync_js(["hydrateSession"], {}, """
+(async () => {
+  setCards([{ id: 21, dropped: 1 }, { id: 22 }, { id: 23, dropped: 0 }]);
+  const o = await hydrateSession({ mode: 'review', idx: 2, qids: [21, 22, 23], qcount: 3 });
+  console.log(JSON.stringify({ idx: o.idx, count: o.qcount, queue: o.queue.map(c => c.id) }));
+})();
+""")
+        self.assertEqual(result["queue"], [22, 23])
+        self.assertEqual(result["idx"], 1)       # 前面剔掉 1 道，题号跟着前移
+        self.assertEqual(result["count"], 2)
+
+    def test_hydrate_returns_null_when_every_card_was_dropped(self):
+        result = run_session_sync_js(["hydrateSession"], {}, """
+(async () => {
+  setCards([{ id: 21, dropped: 1 }]);
+  const o = await hydrateSession({ mode: 'review', idx: 0, qids: [21], qcount: 1 });
+  console.log(JSON.stringify({ o }));
+})();
+""")
+        self.assertIsNone(result["o"])
+
+    def test_local_snapshot_drops_discarded_questions_before_resume(self):
+        result = run_session_sync_js(["filterDroppedSession"], {}, """
+(async () => {
+  setDiscarded(['12']);
+  const o = { queue: [{ id: 11, qid: '11' }, { id: 12, qid: '12' }, { id: 13, qid: '13' }], idx: 2, qcount: 3 };
+  const out = await filterDroppedSession(o);
+  console.log(JSON.stringify({ queue: out.queue.map(c => c.id), idx: out.idx, qcount: out.qcount }));
+})();
+""")
+        self.assertEqual(result["queue"], [11, 13])
+        self.assertEqual(result["idx"], 1)
+        self.assertEqual(result["qcount"], 2)
+
+    def test_local_snapshot_empty_after_filtering_marks_queue_empty(self):
+        result = run_session_sync_js(["filterDroppedSession"], {}, """
+(async () => {
+  setDiscarded(['11', '12']);
+  const o = { queue: [{ id: 11, qid: '11' }, { id: 12, qid: '12' }], idx: 1, qcount: 2 };
+  const out = await filterDroppedSession(o);
+  console.log(JSON.stringify({ queue: out.queue.length, idx: out.idx, qcount: out.qcount }));
+})();
+""")
+        self.assertEqual(result["queue"], 0)
+        self.assertEqual(result["idx"], 0)
+        self.assertEqual(result["qcount"], 0)
+
+
+class ServerOrphanProgressTest(unittest.TestCase):
+    """srs 里残留的孤儿进度（题目已不在题库）不再算进待复习/复习池。"""
+
+    def _srs_live(self):
+        tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "srs_live")
+        module = ast.Module(body=[node], type_ignores=[])
+        ast.fix_missing_locations(module)
+        namespace = {}
+        exec(compile(module, str(SERVER_PY), "exec"), namespace)
+        return namespace["srs_live"]
+
+    def test_srs_live_excludes_orphans_and_discarded_but_keeps_live(self):
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("""
+            ATTACH DATABASE ':memory:' AS qdb;
+            CREATE TABLE qdb.questions(qid TEXT PRIMARY KEY);
+            INSERT INTO qdb.questions VALUES ('q1'), ('q2'), ('q3');
+            CREATE TABLE srs(qid TEXT, user_id TEXT, status TEXT);
+            INSERT INTO srs VALUES ('q1','u1','review'), ('q2','u1','review'),
+                                   ('orphan','u1','review'), ('q3','u2','review');
+            CREATE TABLE discarded(uid TEXT, qid TEXT);
+            INSERT INTO discarded VALUES ('u1','q2');
+        """)
+        sql = self._srs_live()("s")
+        rows = conn.execute(f"SELECT s.qid FROM srs s WHERE s.user_id=? AND {sql} ORDER BY s.qid", ("u1",)).fetchall()
+        conn.close()
+        self.assertEqual([r[0] for r in rows], ["q1"])
+
+    def test_purge_orphan_srs_removes_only_missing_questions(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            ATTACH DATABASE ':memory:' AS qdb;
+            CREATE TABLE qdb.questions(qid TEXT PRIMARY KEY);
+            INSERT INTO qdb.questions VALUES ('q1');
+            CREATE TABLE srs(qid TEXT, user_id TEXT, status TEXT);
+            INSERT INTO srs VALUES ('q1','u1','review'), ('orphan1','u1','review'), ('orphan2','u2','learning');
+            CREATE TABLE grade_undo(qid TEXT, user_id TEXT);
+            INSERT INTO grade_undo VALUES ('orphan1','u1');
+            CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE user_settings(uid TEXT, key TEXT, value TEXT, PRIMARY KEY(uid,key));
+            INSERT INTO user_settings VALUES ('u1','prefs','{"seen":["orphan1","q1"]}');
+        """)
+        tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "purge_orphan_srs")
+        module = ast.Module(body=[fn], type_ignores=[])
+        ast.fix_missing_locations(module)
+        lock = threading.Lock()
+        namespace = {
+            "q_all": lambda sql, args=(): [dict(r) for r in conn.execute(sql, args)],
+            "q_one": lambda sql, args=(): (dict(conn.execute(sql, args).fetchone() or {}) or None),
+            "db": lambda: conn,
+            "_LOCK": lock,
+            "get_user_setting": lambda uid, key: (conn.execute(
+                "SELECT value FROM user_settings WHERE uid=? AND key=?", (uid, key)).fetchone() or [None])[0],
+            "set_user_setting": lambda uid, key, value: conn.execute(
+                "INSERT OR REPLACE INTO user_settings(uid,key,value) VALUES(?,?,?)", (uid, key, value)),
+            "json": json,
+            "_int": lambda v, d=0: int(v) if str(v).lstrip("-").isdigit() else d,
+        }
+        exec(compile(module, str(SERVER_PY), "exec"), namespace)
+        res = namespace["purge_orphan_srs"]()
+        left = [r["qid"] for r in conn.execute("SELECT qid FROM srs ORDER BY qid")]
+        prefs = json.loads(conn.execute("SELECT value FROM user_settings WHERE uid='u1'").fetchone()[0])
+        undo = conn.execute("SELECT COUNT(*) FROM grade_undo").fetchone()[0]
+        conn.close()
+        self.assertEqual(res["count"], 2)
+        self.assertEqual(left, ["q1"])
+        self.assertEqual(prefs["seen"], ["q1"])
+        self.assertEqual(undo, 0)
+
+    def test_scrub_snapshot_qid_removes_question_and_shifts_index(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            ATTACH DATABASE ':memory:' AS qdb;
+            CREATE TABLE qdb.questions(id INTEGER PRIMARY KEY, qid TEXT);
+            INSERT INTO qdb.questions VALUES (12, '1200'), (98, '9800'), (99, '9900');
+            CREATE TABLE practice_snapshots(uid TEXT, key TEXT, data TEXT, saved_at TEXT);
+        """)
+        conn.execute("INSERT INTO practice_snapshots VALUES(?,?,?,?)", (
+            "u1", "main", json.dumps({"kind": "study", "mode": "review", "idx": 2,
+                                      "qids": [11, 12, 13], "qcount": 3, "savedAt": 1}), "t"))
+        conn.execute("INSERT INTO practice_snapshots VALUES(?,?,?,?)", (
+            "u2", "main", json.dumps({"kind": "study", "mode": "review", "idx": 0,
+                                      "qids": [99], "qcount": 1, "savedAt": 1}), "t"))
+        conn.execute("INSERT INTO practice_snapshots VALUES(?,?,?,?)", (
+            "u1", "other", json.dumps({"kind": "study", "idx": 0, "qids": [12], "qcount": 1}), "t"))
+        tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "scrub_snapshot_qid")
+        module = ast.Module(body=[fn], type_ignores=[])
+        ast.fix_missing_locations(module)
+        namespace = {
+            "q_all": lambda sql, args=(): [dict(r) for r in conn.execute(sql, args)],
+            "q_one": lambda sql, args=(): (dict(conn.execute(sql, args).fetchone() or {}) or None),
+            "db": lambda: conn,
+            "_int": lambda v, d=0: int(v) if str(v).lstrip("-").isdigit() else d,
+            "json": json,
+        }
+        exec(compile(module, str(SERVER_PY), "exec"), namespace)
+        namespace["scrub_snapshot_qid"]("u1", "1200")   # 传 qid 文本，按题目 id 从快照里摘掉
+        rows = {(r["uid"], r["key"]): json.loads(r["data"]) for r in conn.execute("SELECT * FROM practice_snapshots")}
+        conn.close()
+        self.assertEqual(rows[("u1", "main")]["qids"], [11, 13])
+        self.assertEqual(rows[("u1", "main")]["idx"], 1)
+        self.assertEqual(rows[("u1", "main")]["qcount"], 2)
+        self.assertNotIn(("u1", "other"), rows)      # 整组只剩被丢弃的那道：直接删掉骨架
+        self.assertIn(("u2", "main"), rows)          # 不碰别的账号
+
+
+class ReviewLayoutAndPushFlowTest(unittest.TestCase):
+    """暗色错题配色、锁定入口位置、陪伴者推题先答题。"""
+
+    def test_dark_theme_overrides_wrong_and_correct_option_backgrounds(self):
+        css = STYLE_CSS.read_text(encoding="utf-8")
+        self.assertIn("html[data-theme=\"dark\"] .opt.wrong{background:oklch(29% 0.045 27)", css)
+        self.assertIn("html[data-theme=\"dark\"] .opt.correct{background:oklch(28% 0.035 152)", css)
+        self.assertIn("html[data-theme=\"dark\"] .opt-picked.bad{color:oklch(82% 0.100 27)}", css)
+
+    def test_paper_lock_lives_in_complete_paper_page_not_bank_year_list(self):
+        source = APP_JS.read_text(encoding="utf-8")
+        year_fn = extract_js_function(source, "bankYearHtml")
+        papers_fn = extract_js_function(source, "viewPapers")
+        self.assertNotIn("data-paper-lock", year_fn)
+        self.assertNotIn("/api/admin/paper/lock", year_fn)
+        self.assertIn("data-paper-lock", papers_fn)
+        self.assertIn("/api/admin/paper/lock", papers_fn)
+        self.assertIn("filter(x => x.complete)", papers_fn)
+
+    def test_push_inbox_opens_answer_session_before_showing_answer(self):
+        source = APP_JS.read_text(encoding="utf-8")
+        row_fn = extract_js_function(source, "pushRow")
+        self.assertIn("data-pushdo=", row_fn)
+        self.assertIn("startSession({ mode: 'ids', ids: [qn], size: 1", source)
+        # 收件箱分支先给「做题」按钮，发出记录才保留详情链接
+        self.assertLess(row_fn.index("data-pushdo="), row_fn.index("href=\"#/detail?id=${x.qn}\""))
+
+
+class PaperStudyProgressTest(unittest.TestCase):
+    """全部题库每套试卷小字显示已学习 / 未学习题数。"""
+
+    def _server_namespace(self, conn, names):
+        tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        self.assertEqual({n.name for n in nodes}, set(names))
+        module = ast.Module(body=nodes, type_ignores=[])
+        ast.fix_missing_locations(module)
+        namespace = {
+            "q_all": lambda sql, args=(): [dict(r) for r in conn.execute(sql, args)],
+            "print": lambda *a, **k: None,
+        }
+        exec(compile(module, str(SERVER_PY), "exec"), namespace)
+        return namespace
+
+    def _paper_db(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript("""
+            ATTACH DATABASE ':memory:' AS qdb;
+            CREATE TABLE qdb.questions(id INTEGER PRIMARY KEY, qid TEXT, paper TEXT, region TEXT, year TEXT);
+            CREATE TABLE qdb.papers(id TEXT PRIMARY KEY, name TEXT, exam_type TEXT, year TEXT,
+                                    region TEXT, minutes INTEGER, total INTEGER);
+            CREATE TABLE qdb.paper_items(paper_id TEXT, qid TEXT, pos INTEGER);
+            CREATE TABLE srs(qid TEXT, user_id TEXT, status TEXT);
+            CREATE TABLE discarded(uid TEXT, qid TEXT);
+        """)
+        # 导入卷：id 与卷名一致，20 题全部登记在 paper_items
+        imp = "2025年国考导入卷"
+        conn.execute("INSERT INTO qdb.papers VALUES(?,?,?,?,?,?,?)",
+                     (imp, imp, "guokao", "2025", "国考", 120, 20))
+        for i in range(20):
+            qid = "i%02d" % i
+            conn.execute("INSERT INTO qdb.questions VALUES(?,?,?,?,?)",
+                         (i + 1, qid, imp, "国考", "2025"))
+            conn.execute("INSERT INTO qdb.paper_items VALUES(?,?,?)", (imp, qid, i))
+        # 内置卷：没有导入清单，按 questions.paper 聚合（22 题）
+        builtin = "2024年省考内置卷"
+        for i in range(22):
+            conn.execute("INSERT INTO qdb.questions VALUES(?,?,?,?,?)",
+                         (100 + i, "b%02d" % i, builtin, "省考", "2024"))
+        # 仅导入卷：id 与卷名不同，questions.paper 为空，只能走 paper_items
+        conn.execute("INSERT INTO qdb.papers VALUES(?,?,?,?,?,?,?)",
+                     ("imp-only", "2023年省考导入卷", "shengkao", "2023", "省考", 120, 20))
+        for i in range(20):
+            qid = "m%02d" % i
+            conn.execute("INSERT INTO qdb.questions VALUES(?,?,?,?,?)",
+                         (200 + i, qid, "", "省考", "2023"))
+            conn.execute("INSERT INTO qdb.paper_items VALUES(?,?,?)", ("imp-only", qid, i))
+        conn.executemany("INSERT INTO srs VALUES(?,?,?)", [
+            ("i00", "u1", "review"), ("i01", "u1", "learning"), ("i02", "u1", "review"),
+            ("i03", "u1", "new"), ("b00", "u1", "review"), ("b01", "u1", "new"),
+            ("m00", "u1", "review"), ("orphan", "u1", "review"),
+            ("i00", "u2", "review"),
+        ])
+        conn.execute("INSERT INTO discarded VALUES(?,?)", ("u1", "i02"))
+        conn.commit()
+        return conn
+
+    def test_learned_counts_match_live_srs_progress(self):
+        conn = self._paper_db()
+        try:
+            ns = self._server_namespace(conn, ["srs_live", "paper_learned_counts"])
+            imported, loose = ns["paper_learned_counts"]("u1")
+            self.assertEqual(imported, {"2025年国考导入卷": 2, "imp-only": 1})
+            # questions.paper 里也有导入卷的题名，按卷名聚合的 loose 会同时带上它；
+            # exam_paper_list 对「有导入清单的卷」只取 imported 口径，不会重复计数。
+            self.assertEqual(loose, {"2024年省考内置卷": 1, "2025年国考导入卷": 2})
+            imported2, loose2 = ns["paper_learned_counts"]("u2")
+            self.assertEqual(imported2, {"2025年国考导入卷": 1})
+            self.assertEqual(loose2, {"2025年国考导入卷": 1})
+            self.assertEqual(ns["paper_learned_counts"](""), ({}, {}))
+        finally:
+            conn.close()
+
+    def test_exam_paper_list_exposes_learned_and_unlearned(self):
+        conn = self._paper_db()
+        try:
+            ns = self._server_namespace(
+                conn, ["srs_live", "exam_type_of", "paper_learned_counts", "exam_paper_list"])
+            rows = {r["name"]: r for r in ns["exam_paper_list"](uid="u1")}
+            imp = rows["2025年国考导入卷"]
+            self.assertTrue(imp["complete"])
+            self.assertEqual((imp["learned"], imp["unlearned"]), (2, 18))
+            builtin = rows["2024年省考内置卷"]
+            self.assertFalse(builtin["complete"])
+            self.assertEqual((builtin["learned"], builtin["unlearned"]), (1, 21))
+            only = rows["2023年省考导入卷"]
+            self.assertTrue(only["complete"])
+            self.assertEqual((only["learned"], only["unlearned"]), (1, 19))
+            other = {r["name"]: r for r in ns["exam_paper_list"](uid="u2")}["2025年国考导入卷"]
+            self.assertEqual((other["learned"], other["unlearned"]), (1, 19))
+            # 管理员锁卷校验等不传 uid 的调用保持兼容，不因进度统计报错
+            anon = {r["name"]: r for r in ns["exam_paper_list"]()}["2025年国考导入卷"]
+            self.assertEqual((anon["learned"], anon["unlearned"]), (0, 20))
+        finally:
+            conn.close()
+
+    def test_bank_year_rows_show_learned_and_unlearned_small_text(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js is required for frontend runtime tests")
+        source = APP_JS.read_text(encoding="utf-8")
+        extracted = [extract_js_function(source, name)
+                     for name in ("paperStudyCounts", "paperStudyHtml", "bankYearHtml")]
+        script = "\n".join([
+            "const esc = s => String(s == null ? '' : s);",
+            "const hubCount = v => (Number(v) || 0).toLocaleString('zh-CN');",
+            "const uiIcon = () => '';",
+        ] + extracted) + r"""
+const rows = [
+  { id: 'p1', name: '甲卷', year: '2026', complete: true, total: 135, items: 135, minutes: 120,
+    exam_type: 'guokao', learned: 12, unlearned: 123 },
+  { id: 'p2', name: '乙卷', year: '2026', complete: false, total: 130, items: 80, minutes: 120,
+    exam_type: 'shengkao', learned: 5, unlearned: 75 },
+  { id: 'p3', name: '丙卷', year: '2025', complete: false, total: 40, items: 30, minutes: 90,
+    exam_type: 'shengkao', learned: 2, unlearned: 28 },
+];
+const html = bankYearHtml({ rows, filter: 'all' });
+const completeHtml = bankYearHtml({ rows, filter: 'complete' });
+const edge = {
+  over: paperStudyCounts({ items: 80, total: 130, learned: 999 }),
+  derived: paperStudyCounts({ total: 50, learned: 7 }),
+  legacy: paperStudyHtml({ items: 50, total: 50 }),
+};
+console.log(JSON.stringify({ html, completeHtml, edge }));
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True,
+                                encoding="utf-8", check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        html = out["html"]
+        self.assertIn("已学习 <b>12</b> 题 · 未学习 <b>123</b> 题", html)
+        self.assertIn("已学习 <b>5</b> 题 · 未学习 <b>75</b> 题", html)
+        # 年份行汇总（2026：12+5=17，123+75=198；2025：2 / 28）
+        self.assertIn("已学习 17 题 · 未学习 198 题", html)
+        self.assertIn("已学习 2 题 · 未学习 28 题", html)
+        # 切到「完整试卷」后年份汇总只算筛选出来的试卷
+        self.assertIn("1 套 · 135 题 · 1 套完整 · 已学习 12 题 · 未学习 123 题", out["completeHtml"])
+        self.assertNotIn("丙卷", out["completeHtml"])
+        self.assertEqual(out["edge"]["over"], {"total": 80, "learned": 80, "unlearned": 0})
+        self.assertEqual(out["edge"]["derived"], {"total": 50, "learned": 7, "unlearned": 43})
+        self.assertEqual(out["edge"]["legacy"], "")
+        # 模拟考试习题的完整试卷卡片也复用同一行小字
+        papers_fn = extract_js_function(source, "viewPapers")
+        self.assertIn("paperStudyHtml(p, 'paper-study-line')", papers_fn)
 
 
 if __name__ == "__main__":

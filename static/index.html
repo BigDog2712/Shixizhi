@@ -1,14 +1,13 @@
 <!DOCTYPE html>
-<!-- Modified for kaogong-naoku-re1.0: 基于 jangviktor-web/GongkaoNaoku 修改，
-     增加画笔与文字工具、学习计时、公告弹窗、账号与备份界面。
-     原项目以 Apache License 2.0 授权；题库与配图不在该许可范围内，见 NOTICE。 -->
+<!-- Modified for Shixizhi: 本项目在早期参考项目基础上持续独立演进；保留修改声明。
+     上游项目致谢及代码、题库内容许可边界见 LICENSE 与 NOTICE。 -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>考公脑库 · 间隔重复学习系统</title>
-<meta name="kg-app-ver" content="re1.2.0-preview.20261205b">
-<meta name="description" content="考公脑库提供行测真题练习、到期复习与模拟考试，记录每次学习进度。">
+<title>时习之 · Shixizhi · 多端学习与复习</title>
+<meta name="kg-app-ver" content="shixizhi-1.0.0-preview.20261215a">
+<meta name="description" content="时习之：学而时习之，不亦说乎？支持多端继续学习、练习、复习与学习回顾。">
 <script>
 (function(){
   try{
@@ -33,7 +32,7 @@
   }catch(e){ document.documentElement.setAttribute('data-theme','dark'); }
 })();
 </script>
-<link rel="stylesheet" href="/static/style.css?v=re1.2.0-preview.20261205b">
+<link rel="stylesheet" href="/static/style.css?v=shixizhi-1.0.0-preview.20261215a">
 </head>
 <body>
 <button type="button" class="skip-to-content" id="skip-to-content">跳到主要内容</button>
@@ -42,9 +41,9 @@
     <div class="brand-row">
       <div class="brand-profile">
         <button type="button" class="brand" id="workspace-profile" aria-label="编辑昵称和签名" aria-haspopup="dialog" disabled>
-          <span class="brand-mark" aria-hidden="true">考</span>
+          <span class="brand-mark" aria-hidden="true">习</span>
           <span class="brand-label">
-            <strong id="brand-name">考公脑库</strong>
+            <strong id="brand-name">时习之</strong>
             <span id="workspace-signature" class="workspace-signature" hidden></span>
           </span>
         </button>
@@ -77,7 +76,7 @@
   <button id="focus-exit" class="focus-exit" title="退出专注模式">专注模式 · 点击退出</button>
 </div>
 <!-- 数据全部由应用账号承担（服务端接口），不再加载 WorkBuddy 云服务 SDK -->
-<script src="/static/app.js?v=re1.2.0-preview.20261205b"></script>
+<script src="/static/app.js?v=shixizhi-1.0.0-preview.20261215a"></script>
 <script>
 /* 兜底自救：8 秒后主区域仍是"加载中…"（旧版本缓存 / 脚本异常导致），
    就给出一键强制加载最新版的入口，避免页面永远卡在加载状态。 */
@@ -92,7 +91,7 @@ setTimeout(function () {
       + '<div style="opacity:.6;font-size:12px;margin-top:10px">也可以按 Ctrl+Shift+R（Mac 为 Cmd+Shift+R）硬刷新</div>'
       + '</div>';
     document.getElementById('kg-rescue').onclick = function () {
-      location.replace('/index.html?v=re1.2.0-preview.20261205b&t=' + Date.now());
+      location.replace('/index.html?v=shixizhi-1.0.0-preview.20261215a&t=' + Date.now());
     };
   } catch (e) { }
 }, 8000);
