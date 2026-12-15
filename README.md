@@ -34,8 +34,8 @@
 需要 Python 3。克隆后先准备题库数据库，再启动服务：
 
 ```bash
-git clone https://github.com/BigDog2712/-Shixizhi.git
-cd ./-Shixizhi
+git clone https://github.com/BigDog2712/Shixizhi.git
+cd Shixizhi
 python3 assemble_db.py
 python3 server.py
 ```
