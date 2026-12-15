@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261215b';
+const APP_VER = 'shixizhi-1.0.0-preview.20261215c';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -350,8 +350,9 @@ function sessionSnapshot() {
     tally: S.tally, marked: Array.from(S.marked || []),
     answerMode: S.answerMode, answers: S.answers || {}, spent: S.spent || {},
     gid: S.gid || '', rev: S.rev || {},
-    // 模拟考试的截止时间要跟着快照走：刷新 / 切后台 / 换设备回来，倒计时还是原来那条命
-    examMeta: S.examMeta || null, examDeadline: S.examDeadline || 0,
+    // 模拟考试的截止时间与暂停点跟着快照走：刷新 / 切后台 / 换设备回来，倒计时还是原来那条命，
+    // 暂停期间流逝的时间会在恢复时补回 examDeadline（与本题/累计计时共用同一个暂停开关）
+    examMeta: S.examMeta || null, examDeadline: S.examDeadline || 0, examPausedAt: S.examPausedAt || 0,
     reviewDurationMs: S.reviewDurationMs || 0, reviewTarget: S.reviewTarget || 0, reviewCount: S.reviewCount || 0,
     reviewPoolDone: !!S.reviewPoolDone, reviewEnded: !!S.reviewEnded,
     reviewCounted: Array.from(S.reviewCounted || []),
@@ -544,6 +545,7 @@ function applySession(o) {
     gid: o.gid || '',
     examMeta: o.examMeta || null,
     examDeadline: +o.examDeadline || 0,
+    examPausedAt: +o.examPausedAt || 0,
     reviewDurationMs: +o.reviewDurationMs || 0, reviewTarget: Math.max(0, Math.floor(+o.reviewTarget || 0)), reviewCount: +o.reviewCount || 0,
     reviewPoolDone: !!o.reviewPoolDone, reviewEnded: !!o.reviewEnded,
     reviewCounted: new Set(o.reviewCounted || []),
@@ -1627,6 +1629,7 @@ async function startSession(cfg) {
     gid: cfg.gid || '',
     examMeta,
     examDeadline: examMeta ? Date.now() + Math.max(5, +examMeta.minutes || 120) * 60000 : 0,
+    examPausedAt: 0,
     reviewDurationMs: cfg.mode === 'review' && cfg.reviewMinutes ? Math.max(1, +cfg.reviewMinutes) * 60000 : 0,
     reviewTarget: cfg.mode === 'review' ? Math.max(0, Math.floor(+cfg.reviewTarget || 0)) : 0,
     reviewCount: 0, reviewPoolDone: false, reviewEnded: false,
@@ -1793,9 +1796,15 @@ function renderCard() {
 }
 
 /* ---------- 模拟考试倒计时：到点自动交卷 ----------
-   用「绝对截止时间」算剩余，切到别的页面 / 锁屏再回来时间照样走，
-   跟练习里的「本题用时」是两套计时：那个算学习时长，这个算考试剩余。 */
+   用「绝对截止时间」算剩余，切到别的页面 / 锁屏再回来时间照样走；
+   但暂停（点计时胶囊、切后台、离开答题页）与本题/累计计时共用同一个开关：
+   暂停时记下 examPausedAt、剩余冻结，继续时把暂停时长补回 examDeadline。
+   两套计时就这样合并成同一套暂停语义，不会出现「计时停了、剩余还在跑」。 */
 let EXAM_TIMER = null;
+function examLeftMs(S) {
+  if (!S || !S.examDeadline) return 0;
+  return Math.max(0, S.examDeadline - (S.examPausedAt || Date.now()));
+}
 function startExamCountdown() {
   if (EXAM_TIMER) { clearInterval(EXAM_TIMER); EXAM_TIMER = null; }
   const S = state.session;
@@ -1804,10 +1813,12 @@ function startExamCountdown() {
     if (state.session !== S || S.submitted) { clearInterval(EXAM_TIMER); EXAM_TIMER = null; return; }
     const el = document.getElementById('exam-left');
     if (!el) { clearInterval(EXAM_TIMER); EXAM_TIMER = null; return; }   // 已经不在答题页：停掉，回来再续
-    const left = Math.max(0, S.examDeadline - Date.now());
+    const paused = isClockPaused(S);
+    const left = examLeftMs(S);
     el.textContent = fmt(Math.floor(left / 1000));
-    el.parentElement.classList.toggle('low', left <= 5 * 60000);
-    if (left <= 0) {
+    el.parentElement.classList.toggle('low', !paused && left <= 5 * 60000);
+    el.parentElement.title = paused ? '模考计时已暂停，点击计时胶囊继续' : '模考剩余时间：到时自动交卷';
+    if (left <= 0 && !paused) {
       clearInterval(EXAM_TIMER); EXAM_TIMER = null;
       deferredSubmit(true);            // 时间到：直接交卷（未答按答错计）
     }
@@ -4008,12 +4019,18 @@ function clockPause(S) {
   const t = Date.now();
   if (S.qRun) { S.qAcc = (S.qAcc || 0) + (t - S.qRun); S.qRun = 0; }
   S.cAcc = (S.cAcc || 0) + (t - S.cRun); S.cRun = 0;
+  // 模考剩余计时与本题/累计计时合并：同一开关暂停，暂停期间不扣剩余时间
+  if (S.mode === 'exam' && S.examDeadline && !S.examPausedAt) S.examPausedAt = t;
   pauseLimitTimer(S);              // 单题倒计时跟着一起冻结
   return true;
 }
 function clockResume(S) {
   if (!S || S.cRun) return false;
   const t = Date.now();
+  if (S.examPausedAt) {
+    if (S.examDeadline) S.examDeadline += Math.max(0, t - S.examPausedAt);
+    S.examPausedAt = 0;
+  }
   S.cRun = t;
   if (!S.qRun) S.qRun = t;
   resumeLimitTimer(S);
@@ -4098,6 +4115,7 @@ function toggleClockPause() {
   if (isClockPaused(S)) { clockResume(S); startClock(); }
   else { clockPause(S); stopClock(); }
   syncClockUi(S);
+  if (S.mode === 'exam' && S.examDeadline) startExamCountdown();   // 剩余计时立刻按暂停/继续后的口径重算
   stSync();                        // 暂停期间不算学习时长
   try { saveSession(); } catch (e) { }
 }

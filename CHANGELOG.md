@@ -7,6 +7,20 @@
 
 ## re1.2.0 — 2026-12-15
 
+### 修复（构建号 shixizhi-1.0.0-preview.20261215c）：模拟考试（整套作答）暂停计时后「剩余」倒计时仍在走
+
+#### 更新说明（应用内公告原文）
+
+```
+修复：模拟考试（整套作答）暂停计时后「剩余」倒计时仍在继续的问题，现在两者共用同一个暂停开关，暂停期间剩余时间冻结，继续后从暂停处接着倒计时。
+刷新页面即可生效。
+```
+
+- **问题**：整套作答（模拟考试）时页面有两套计时——计时胶囊的「本题用时 / 累计用时」按 `cAcc + cRun` 累计，点一下就会暂停；右上角「剩余」则直接用绝对截止时间 `examDeadline - Date.now()`，点暂停后仍然照常流逝，甚至暂停期间到点也会自动交卷。两套计时各管各的暂停，看起来就是「计时停了、剩余还在跑」。
+- **修复**：把模考剩余计时并入同一套暂停开关。`clockPause()` 时给模考会话记 `examPausedAt`（剩余冻结）；`clockResume()` 时把「当前时间 − examPausedAt」补回 `examDeadline` 后清零；新增 `examLeftMs()` 统一计算剩余（暂停中按 `examPausedAt` 取值）。点计时胶囊、切后台、离开答题页（暂时退出 / 返回报告）都会同时冻结两套计时并一起恢复，不再出现一边停一边走。`examPausedAt` 随快照保存和恢复，刷新 / 换设备续做也能接着原来的剩余时间。`toggleClockPause()` 后立即重算一次剩余显示；暂停中即使剩余为 0 也不触发自动交卷，恢复后再按真实截止时间判断。
+- **版本号**：`shixizhi-1.0.0-preview.20261215b` → **`shixizhi-1.0.0-preview.20261215c`**（`static/index.html` 4 处引用、`static/app.js` 的 `APP_VER`），`APP_RELEASE_NOTES` 换成本次修复说明，`tests/test_qbank_material_fix.py` 的版本断言同步。
+- **验证**：`node --check static/app.js`、`git diff --check`、`py_compile server.py` 通过；`unittest discover -s tests -t .` 全过（124 项）；另用 Node 抽取真实函数模拟「暂停 30 秒」场景核对：暂停期间 `examLeftMs` 不变、恢复后 `examDeadline` 顺延 30 秒、剩余时间从暂停处继续。
+
 ### 追加（构建号 shixizhi-1.0.0-preview.20261215b）：题库新增《2027上半年省考第二季行测模考大赛（通用卷）》130 题（含 AI 解析）
 
 #### 更新说明（应用内公告原文）
