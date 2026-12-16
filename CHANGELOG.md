@@ -7,6 +7,22 @@
 
 ## re1.2.0 — 2026-12-16
 
+### 追加（构建号 shixizhi-1.0.0-preview.20261216l）：粉笔解析补全与第一季模考答案校正
+
+#### 更新说明（应用内公告原文）
+
+```
+新增：2027 上半年省考第一季、第二季行测模考大赛已补充粉笔官方解析、全站正确率与解析配图；
+修复：2027 上半年省考第一季 5 道模考题的参考答案已按粉笔官方答案更正。
+刷新页面即可生效。
+```
+
+- **版本号**：上一构建为 `shixizhi-1.0.0-preview.20261216k`，本次顺延为 **`shixizhi-1.0.0-preview.20261216l`**。`static/index.html` 的 `kg-app-ver` 与 3 处 `?v=`、`static/app.js` 的 `APP_VER`、`tests/test_qbank_material_fix.py` 的版本断言同步；`APP_RELEASE_NOTES` 换成本段公告。
+- **题库数据**：2027 上半年省考第一季、第二季行测模考大赛（通用卷）各 130 题写入粉笔官方答案、全站正确率与逐题解析（两卷均 130/130，`fb_answer / fb_rate / fb_analysis / fb_at`）。解析正文中的配图以白名单标记 `[[图:解析图/xxx.png]]` 引用，共 13 张（第二季 7 张、第一季 6 张，位于 `90-图片/解析图/fb-2027s1-*.png`、`fb-2027s2-*.png`）。两卷写库前后全库行数不变（28,287），其余表逐表哈希一致，`PRAGMA integrity_check=ok`。
+- **第一季答案校正（本次体检发现并修复）**：第一季原答案来自导入期 AI 推演，其中 5 题与粉笔官方答案不一致，且此前只写了 `fb_*` 列、未同步判分用的 `answer`，会导致用户按旧答案被判分、解析却指向另一选项。逐题核对选项内容与粉笔解析后校正：19889835 A→C（欲速则不达）、19889872 C→D（二月份的星期四）、19889881 A→B（图形对称性）、19889883 D→B（立体拼合）、19889901 B→A（迈步：走路）。`answer` 与 `options[].is_answer` 同步为官方答案并置 `fb_changed='1'`；原 `analysis` / `ai_json` 保留，页面按第二季既有口径提示「题库原答案已按粉笔官方答案校正；下方 AI 解析为校正前推演，仅供参考」。校正后两卷 260 题的 `answer`、选项标记、粉笔答案、解析结论全部一致。
+- **前端**：新增 `fbTextHtml()`，先整体转义粉笔解析文本，再仅将白名单内的 `[[图:解析图/文件名.(png|jpg|webp)]]` 还原为 `<figure class="fb-fig"><img loading="lazy"></figure>`；`style.css` 增加 `.fb-fig` 居中、白底、边框与暗色处理。
+- **验证**：`py_compile server.py`、`node --check static/app.js`、`git diff --check` 通过；`unittest` 127 项 126 通过，唯一失败 `test_viewas_accuracy.AccuracyQueryTest.test_real_accuracy_queries_and_aggregation_semantics` 为既有源码正则失配（该用例自 11-30 未随 `/api/accuracy/v2` 重构更新，与本次改动无关）。发布前生产快照 `D:/kaogong-backups/users-20261216-210545-d93b3f-manual.db` 已校验 `integrity_check=ok`，账号 2 个（huihui2000/admin、XX/student）、srs 2018、reviews 3201、notes 12。
+
 ### 追加（构建号 shixizhi-1.0.0-preview.20261216k）：篇章原文显示修复
 
 #### 更新说明（应用内公告原文）

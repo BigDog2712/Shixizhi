@@ -1907,7 +1907,8 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("修复：部分篇章阅读题未显示原文材料的问题。\n"
+APP_RELEASE_NOTES = ("新增：2027 上半年省考第一季、第二季行测模考大赛已补充粉笔官方解析、全站正确率与解析配图；\n"
+                     "修复：2027 上半年省考第一季 5 道模考题的参考答案已按粉笔官方答案更正。\n"
                      "刷新页面即可生效。")
 
 
