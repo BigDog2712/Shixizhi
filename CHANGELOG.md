@@ -7,6 +7,20 @@
 
 ## re1.2.0 — 2026-12-16
 
+### 追加（构建号 shixizhi-1.0.0-preview.20261216m）：第三十七季模考粉笔解析补全
+
+#### 更新说明（应用内公告原文）
+
+```
+新增：2026 下半年省考第三十七季行测模考大赛（通用卷）已补充粉笔官方解析与全站正确率；
+刷新页面即可生效。
+```
+
+- **版本号**：上一构建为 `shixizhi-1.0.0-preview.20261216l`，本次顺延为 **`shixizhi-1.0.0-preview.20261216m`**。`static/index.html` 的 `kg-app-ver` 与 3 处 `?v=`、`static/app.js` 的 `APP_VER`、`tests/test_qbank_material_fix.py` 的版本断言同步；`APP_RELEASE_NOTES` 换成本段公告。
+- **题库数据**：2026 下半年省考第三十七季行测模考大赛（通用卷）130 题（`qid` 19890189–19890318，对应 `questions.id` 93057–93186）写入粉笔官方答案、全站正确率与逐题解析（`fb_answer / fb_rate / fb_analysis / fb_at` 均 130/130）。解析正文引用配图 6 张（Q069、Q070、Q071、Q075、Q076、Q077，`90-图片/解析图/fb-2026s37-*.png`），沿用既有的 `fbTextHtml` 白名单渲染，未改前端逻辑。写库前后全库行数均 28,287、`PRAGMA integrity_check=ok`，`fb_wrong / fb_mine / fb_changed` 未写（保持 NULL），`answer/options` 未动。
+- **采集与校对**：Q084、Q086、Q111–Q130 共 22 题单屏解析超出一屏，经模拟器滚动补拍与复核重拍后拼接抽取，答案/正确率/解析与界面一致。130 篇定稿经 `proofread_qc --figs` 零 ERROR；经两个 ginka key 的 AI 交叉复核 130/130 题，采纳修正 Q118 两处分母笔误（5480→5484、6180→6181），其余疑点为原图原文或已在前轮处置。
+- **验证**：`py_compile server.py`、`node --check static/app.js`、`git diff --check` 通过；发布前生产全库快照 `D:/kaogong-backups/users-20261216-232804-15cade-manual.db` 已下载并校验 `integrity_check=ok`（4,726,784 字节；账号 2 个、srs 2025、reviews 3201、notes 12）。
+
 ### 追加（构建号 shixizhi-1.0.0-preview.20261216l）：粉笔解析补全与第一季模考答案校正
 
 #### 更新说明（应用内公告原文）
