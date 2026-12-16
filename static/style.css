@@ -441,6 +441,12 @@ html[data-theme="dark"] img{background:oklch(28% 0.010 80)}
 .reveal .sec.verified{border-left-color:var(--ok)} .reveal .sec.verified h4{color:var(--ok)}
 .reveal .sec.verified .vsrc{margin-top:var(--s2);font-size:12px;color:var(--ink-3)}
 
+/* ===== 粉笔解析（题库补充的官方解析 + 全站正确率）===== */
+.reveal .sec.fenbi{border-left-color:var(--purple)} .reveal .sec.fenbi h4{color:var(--purple)}
+.reveal .sec.fenbi .fb-meta{margin-left:10px;font-family:var(--font-sans);font-size:12px;
+  font-weight:400;letter-spacing:0;color:var(--ink-3)}
+.reveal .sec.fenbi .fb-text{white-space:pre-wrap;line-height:1.7;color:var(--ink-2)}
+
 /* ===== AI解析区块（ai_json 结构化表格）===== */
 .reveal .sec.ai{border-left-color:var(--brand)}
 .reveal .sec.ai h4{color:var(--brand)}
@@ -987,6 +993,10 @@ html[data-theme="dark"] .announce-badge{background:color-mix(in oklch,var(--bran
 .rp-dot.ok{background:oklch(93% 0.045 152);color:oklch(40% 0.100 152);border-color:oklch(80% 0.055 152)}
 .rp-dot.bad{background:oklch(94% 0.045 27);color:oklch(45% 0.120 27);border-color:oklch(80% 0.050 27)}
 .rp-dot.cur{outline:2px solid var(--brand);outline-offset:1px}
+.rp-dot-wrap{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:34px;padding:0;border:0;background:none;color:var(--ink-2);cursor:pointer}
+.rp-dot-wrap .rp-dot{display:grid;place-items:center}
+.rp-dot-wrap small{font-size:10px;line-height:1;color:var(--ink-3);font-weight:700}
+.rp-dot-wrap:hover small{color:var(--brand)}
 .rp-actions{display:flex;gap:var(--s3);margin-top:var(--s5);flex-wrap:wrap}
 .rp-actions .btn{flex:1;min-width:160px}
 

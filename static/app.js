@@ -3270,6 +3270,7 @@ function revealHtml(f) {
   if (!f) return '';
   return `<div class="reveal">
       ${aiAnalysisHtml(f.ai)}
+      ${f.fb ? `<div class="sec fenbi"><h4>粉笔解析${f.fb.rate ? `<span class="fb-meta">全站正确率 ${esc(f.fb.rate)}</span>` : ''}${f.fb.wrong ? `<span class="fb-meta">易错项 ${esc(f.fb.wrong)}</span>` : ''}</h4><div class="fb-text">${esc(f.fb.analysis)}</div></div>` : ''}
       ${f.mother ? `<div class="sec mother"><h4>🧩 母题抽象</h4>${inlineMd(f.mother)}</div>` : ''}
       ${f.reasoning ? `<div class="sec"><h4>🔗 推理链</h4>${inlineMd(f.reasoning)}</div>` : ''}
       ${f.fastest ? `<div class="sec fastest"><h4>⚡ 最快解法</h4>${inlineMd(f.fastest)}</div>` : ''}
@@ -4415,9 +4416,9 @@ function gaugeSvg(right, total) {
     <text x="${cx}" y="116" text-anchor="middle" class="rp-g-t">/${total}</text>
   </svg>`;
 }
-function renderReport() {
+function renderReport(sessionOverride, archiveCtx) {
   stopClock();
-  const S = state.session; if (!S || !S.report) return;
+  const S = sessionOverride || state.session; if (!S || !S.report) return;
   const R = S.report, rs = R.results, total = rs.length;
   const right = rs.filter(r => r.right).length;
   const unanswered = rs.filter(r => !r.chosen).length;
@@ -4437,15 +4438,16 @@ function renderReport() {
     ? ((S.examMeta && S.examMeta.mode === 'paper') ? '整卷真题' : '按规则混合出题')
     : ([cfg.module, cfg.category].filter(Boolean).join(' / ') || '全部模块');
   const practiceHref = S.mode === 'new' ? '#/study?mode=new' : '#/study';
-  const backHref = isExam ? '#/exam' : practiceHref;
+  const backHref = archiveCtx ? (archiveCtx.backHref || '#/today?from=learn') : (isExam ? '#/exam' : practiceHref);
+  const backLabel = archiveCtx ? (archiveCtx.backLabel || '返回学习记录') : (isExam ? '返回模考' : '返回练习');
   app.innerHTML = `
   <div class="report">
     <div class="rp-top">
-      <a class="btn sm ghost" href="${backHref}">← ${isExam ? '返回模考' : '返回练习'}</a>
+      <a class="btn sm ghost" href="${backHref}">← ${backLabel}</a>
       <h1 style="margin:0">${isExam ? '模考报告' : '练习报告'}</h1><span></span>
     </div>
     <section class="card rp-hero">
-      <span class="rp-acc ${acc >= 80 ? 'good' : acc >= 60 ? 'mid' : 'low'}">正确率 ${acc}%</span>
+      <span class="rp-acc ${acc >= 80 ? 'good' : acc >= 60 ? 'mid' : 'low'}">${isExam ? `参考正确率 ${acc}%` : `正确率 ${acc}%`}</span>
       ${gaugeSvg(right, total)}
       <dl class="rp-meta">
         <div><dt>${isExam ? '试卷' : '练习类型'}</dt><dd>${isExam
@@ -4456,6 +4458,7 @@ function renderReport() {
     </section>
     <section class="card">
       <h2 class="rp-h">考试情况</h2>
+      ${isExam ? '<p class="sub" style="margin:0 0 10px">本报告显示答题正确率；行测官方未公开统一的逐题赋分换算规则，因此不生成或改写标准分。</p>' : ''}
       <div class="rp-stats">
         <div><span>一共</span><b class="c-brand">${total}<small>题</small></b></div>
         <div><span>答对</span><b class="c-ok">${right}<small>题</small></b></div>
@@ -4473,7 +4476,7 @@ function renderReport() {
     <section class="card">
       <div class="rp-card-head"><h2 class="rp-h" style="margin:0">答题卡</h2>
         <span class="rp-legend"><i class="lg-none"></i>未答 <i class="lg-ok"></i>答对 <i class="lg-bad"></i>答错</span></div>
-      <div class="rp-dots">${rs.map((r, i) => `<button type="button" class="rp-dot ${!r.chosen ? 'none' : r.right ? 'ok' : 'bad'}" data-i="${i}" title="第 ${i + 1} 题">${i + 1}</button>`).join('')}</div>
+      <div class="rp-dots">${rs.map((r, i) => `<button type="button" class="rp-dot-wrap" data-i="${i}" title="第 ${i + 1} 题${r.chosen ? ' · 我选 ' + esc(r.chosen) : ' · 未答'}"><span class="rp-dot ${!r.chosen ? 'none' : r.right ? 'ok' : 'bad'}">${i + 1}</span><small>${r.chosen ? esc(r.chosen) : '—'}</small></button>`).join('')}</div>
       <p class="sub" style="margin:10px 0 0">点击题号可直接查看该题解析；解析页按 <b>1 / 2 / 3 / 4</b> 自评记忆强度（忘记 / 困难 / 一般 / 熟悉），系统据此安排复习</p>
     </section>
     <div class="rp-actions">
@@ -4487,10 +4490,10 @@ function renderReport() {
     </div>
   </div>`;
   window.scrollTo(0, 0);
-  document.getElementById('rp-all').onclick = () => renderReportAnalysis('all', 0);
-  const wb = document.getElementById('rp-wrong'); if (wb) wb.onclick = () => renderReportAnalysis('wrong', 0);
-  app.querySelectorAll('.rp-dot').forEach(b => b.onclick = () => {
-    const i = +b.dataset.i; renderReportAnalysis('all', i);
+  document.getElementById('rp-all').onclick = () => renderReportAnalysis('all', 0, S, archiveCtx);
+  const wb = document.getElementById('rp-wrong'); if (wb) wb.onclick = () => renderReportAnalysis('wrong', 0, S, archiveCtx);
+  app.querySelectorAll('.rp-dot-wrap').forEach(b => b.onclick = () => {
+    const i = +b.dataset.i; renderReportAnalysis('all', i, S, archiveCtx);
   });
 }
 /* 交卷后的解析默认折叠：先看选项、先看「我选的」，想深究再点开解析。
@@ -4528,7 +4531,7 @@ function toggleReportAna(force) {
    back/backLabel/doneLabel 控制入口文案，history 时标出超时，grade=false 时隐藏记忆强度自评。 */
 function analysisPage(rows, filter, pos, ctx) {
   ctx = ctx || {};
-  const back = ctx.back || renderReport;
+  const back = ctx.back || (() => renderReport(ctx.session, ctx.archiveCtx));
   const list = rows.map((r, i) => ({ r, i })).filter(x => filter === 'all' || !x.r.right);
   if (!list.length) return back();
   pos = Math.max(0, Math.min(list.length - 1, pos));
@@ -4593,6 +4596,8 @@ function analysisPage(rows, filter, pos, ctx) {
   window.scrollTo(0, 0);
   const go = k => analysisPage(rows, filter, k, ctx);
   document.getElementById('ra-back').onclick = back;
+  const anaToggle = document.getElementById('ra-ana-toggle');
+  if (anaToggle) anaToggle.onclick = () => toggleReportAna();
   document.getElementById('ra-prev').onclick = () => go(pos - 1);
   const nx = document.getElementById('ra-next'); if (nx) nx.onclick = () => go(pos + 1);
   const dn = document.getElementById('ra-done'); if (dn) dn.onclick = back;
@@ -4628,9 +4633,13 @@ document.addEventListener('click', (e) => {
 });
 
 /* 练习报告的解析入口（行为与改造前一致） */
-function renderReportAnalysis(filter, pos) {
-  const S = state.session; if (!S || !S.report) return;
-  analysisPage(S.report.results, filter, pos, { back: renderReport });
+function renderReportAnalysis(filter, pos, sessionOverride, archiveCtx) {
+  const S = sessionOverride || state.session; if (!S || !S.report) return;
+  analysisPage(S.report.results, filter, pos, {
+    session: S, archiveCtx,
+    grade: archiveCtx ? false : undefined,
+    back: () => renderReport(S, archiveCtx),
+  });
 }
 
 /* 今日回溯：点某一组 → 直接用「交卷后解析」那套界面看这组的每一题 */
@@ -4639,7 +4648,7 @@ async function rvGroupAnalysis(gid, filter, pos, day) {
   const dayArg = day ? '&day=' + encodeURIComponent(day) : '';
   try { d = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(gid) + dayArg); }
   catch (e) { alert('加载失败：' + (e.message || e)); return; }
-  const gp = d.group || {}, items = d.items || [];
+  const gp = d.group || {}, items = (d.items || []).filter(it => !it.dropped);
   const rows = items.map(it => ({
     chosen: String(it.choice || '').toUpperCase(),
     right: !!it.correct,
@@ -4649,6 +4658,31 @@ async function rvGroupAnalysis(gid, filter, pos, day) {
     full: it.card || {},
   }));
   if (!rows.length) { alert('这组没有题目记录'); return; }
+  const archiveCtx = { backHref: '#/today?' + buildQ({ date: day || '', from: 'learn' }), backLabel: '学习记录' };
+  const reportRows = rows.map((r, i) => ({
+    card: r.full, full: r.full, chosen: r.chosen, right: r.right,
+    ms: r.ms, timeout: r.timeout, rated: true,
+  }));
+  const report = {
+    results: reportRows,
+    submittedAt: new Date(String(gp.ended || gp.started || '').replace(' ', 'T')),
+    totalMs: items.reduce((sum, item) => sum + (Number(item.ms) || 0), 0),
+  };
+  const archivedSession = {
+    mode: gp.mode === 'exam' ? 'exam' : 'history',
+    cfg: { title: gp.title || '模拟考试', module: '', category: '' },
+    examMeta: { title: gp.title || '模拟考试', mode: gp.scope ? 'paper' : 'mixed' },
+    report,
+  };
+  if (gp.mode === 'exam') {
+    const archivedCtx = {
+      backHref: archiveCtx.backHref,
+      backLabel: '学习记录',
+      back: () => rvGroupAnalysis(gid, 'all', 0, day),
+    };
+    renderReport(archivedSession, archivedCtx);
+    return;
+  }
   analysisPage(rows, filter || 'all', pos || 0, {
     back: () => viewToday(),
     backLabel: '← 返回今天',
@@ -5467,12 +5501,14 @@ async function loadExamHistory() {
   const box = document.getElementById('e-hist'); if (!box) return;
   const d = await API('/api/exam/history');
   if (!d.rows.length) { box.innerHTML = '<div class="empty" style="padding:24px">还没有模考记录</div>'; return; }
-  box.innerHTML = `<table><thead><tr><th>时间</th><th>试卷</th><th>题量</th><th>正确</th><th>得分</th><th>用时</th><th></th></tr></thead><tbody>
+  box.innerHTML = `<table><thead><tr><th>时间</th><th>试卷</th><th>题量</th><th>正确</th><th>参考正确率</th><th>用时</th><th>报告</th><th></th></tr></thead><tbody>
     ${d.rows.map(r => `<tr><td>${esc((r.ts || '').replace('T', ' ').slice(0, 16))}</td><td>${esc(r.title)}</td>
       <td>${r.total}</td><td style="color:var(--ok)">${r.correct}</td>
-      <td><b style="color:${r.score >= 60 ? 'var(--ok)' : 'var(--warn)'}">${r.score}</b></td>
+      <td>${r.total ? (Math.round((r.correct || 0) / r.total * 1000) / 10) : 0}%</td>
       <td>${Math.floor((r.duration || 0) / 60)}分${(r.duration || 0) % 60}秒</td>
+      <td>${r.gid ? `<button type="button" class="btn ghost sm ex-report" data-gid="${esc(r.gid)}">查看</button>` : '<span class="sub">无逐题记录</span>'}</td>
       <td>${VIEWAS ? '' : `<button type="button" class="rv-del ex-del" data-id="${r.id}" title="删除这场考试的作答记录（这些题不再留在复习里）">删除</button>`}</td></tr>`).join('')}</tbody></table>`;
+  box.querySelectorAll('.ex-report').forEach(b => b.onclick = () => rvGroupAnalysis(b.dataset.gid, 'all', 0));
   box.querySelectorAll('.ex-del').forEach(b => b.onclick = async () => {
     const id = +b.dataset.id;
     if (!confirm('删除这条模考记录？\n\n· 这场考试的作答会一并从今日回溯里删掉\n· 这些题回到「未作答」，不会再出现在待复习里，以后还能当新题抽到\n\n删除后不可恢复，确定继续？')) return;
@@ -5557,6 +5593,7 @@ function rvGroupCard(g) {
           ${g.timeout_n ? `<span style="color:var(--warn)">超时 ${g.timeout_n}</span>` : ''}
           ${g.dropped_n ? `<span style="color:var(--ink-3)">丢弃 ${g.dropped_n}</span>` : ''}
           ${g.scope ? `<span>${esc(g.scope)}</span>` : ''}
+          ${g.mode === 'exam' && g.exam_id ? `<span class="tag review">模考得分 ${esc(g.exam_score)} / ${esc(g.exam_total || n)}</span>` : ''}
         </div>
         <div class="pbar rv-pbar"><i style="width:${pct}%"></i></div>
       </div>
@@ -5575,7 +5612,8 @@ function rvItemsHtml(g, items) {
   const review = g.mode === 'review';
   const wrongN = items.filter(it => it.choice && !it.correct).length;
   return `<div class="rv-acts">
-      <button type="button" class="btn ok sm rv-ana" data-filter="all">📖 看这组解析</button>
+      ${g.mode === 'exam' ? `<span class="tag review">模考成绩：参考正确率 ${g.exam_total ? Math.round((g.exam_correct || 0) / g.exam_total * 1000) / 10 : 0}% · ${g.exam_correct || 0}/${g.exam_total || items.length} 题</span>` : ''}
+      <button type="button" class="btn ok sm rv-ana" data-filter="all">📖 ${g.mode === 'exam' ? '查看模考报告' : '看这组解析'}</button>
       ${wrongN ? `<button type="button" class="btn ghost sm rv-ana" data-filter="wrong">错题解析（${wrongN}）</button>` : ''}
       <button type="button" class="btn ghost sm rv-redo" data-gid="${esc(g.gid)}">↻ 重做这组（${items.length} 题）</button>
       <span class="sub" style="margin:0">与交卷后看到的解析界面一致，可逐题翻看</span>

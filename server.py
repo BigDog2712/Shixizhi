@@ -2590,6 +2590,12 @@ def clean_card(row, reveal=False, uid=DEFAULT_UID):
             "doubt": clean_doubt(row["doubt"]), "related": row["related"],
             # AI解析（build_ai_analysis.py 写入 ai_json）；老题库没有该列时给空值
             "ai": (row["ai_json"] if "ai_json" in row.keys() else ""),
+            # 粉笔解析 / 全站正确率：ai-analysis 自愈不涉及这些列，老库缺列时按无数据处理
+            "fb": ({
+                "answer": row["fb_answer"] or "", "analysis": row["fb_analysis"] or "",
+                "rate": row["fb_rate"] or "", "wrong": row["fb_wrong"] or "",
+                "mine": row["fb_mine"] or "",
+            } if ("fb_analysis" in row.keys() and (row["fb_analysis"] or row["fb_rate"])) else None),
         })
         eqid = row["qid"]
         nt = q_one("SELECT text,updated FROM notes WHERE qid=? AND user_id=?", (eqid, uid))
@@ -3523,7 +3529,7 @@ class Handler(BaseHTTPRequestHandler):
             # full=1：把每题的完整卡片（材料/选项/官方解析/收藏）一起带回，
             # 让回溯能直接复用「交卷后解析」那套界面，不用逐题再请求
             group_day = (g("day") or "").strip()
-            if group_day and gp.get("mode") == "exam":
+            if group_day and gp.get("mode") == "exam" and g("full") != "1":
                 items = [x for x in items if str(x.get("answered_at") or x.get("graded_at") or "")[:10] == group_day]
             if g("full") == "1":
                 ids = [x["id"] for x in items if x.get("id")]
@@ -3883,21 +3889,21 @@ class Handler(BaseHTTPRequestHandler):
                             (uid, t))["n"]
             # 今日已练习 = 今日完成（已判分）的题数，与「今日回溯」里的已答题数同一口径
             studied_today = done_by_day(uid, t).get(t, 0)
-            # 今日新题 / 今日复习分开计数：总览的「今日目标」按新题口径（目标 120 题指新题），
-            # 「复习目标」只看复习组，两者互不侵占。口径与 done_by_day 一致：已判分、未丢弃。
+            # 今日学习 / 今日复习分开计数：新题和模考属于学习，只有复习组占用复习目标。
+            # 模考按逐题实际作答日期归属；未作答题不计入学习题数。
             new_today = q_one("""SELECT COUNT(*) n FROM practice_items it
                                  JOIN practice_groups gp ON gp.gid=it.gid
-                                 WHERE gp.uid=? AND gp.mode='new' AND date(gp.started)=?
-                                   AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0""",
+                                 WHERE gp.uid=? AND gp.mode IN ('new','exam')
+                                   AND date(CASE WHEN gp.mode='exam'
+                                                 THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at)
+                                                 ELSE it.graded_at END)=?
+                                   AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0
+                                   AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>'')""",
                               (uid, t))["n"]
             review_today = q_one("""SELECT COUNT(*) n FROM practice_items it
                                     JOIN practice_groups gp ON gp.gid=it.gid
-                                    WHERE gp.uid=? AND gp.mode IN ('review','exam')
-                                      AND date(CASE WHEN gp.mode='exam'
-                                                    THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at)
-                                                    ELSE it.graded_at END)=?
-                                      AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0
-                                      AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>'')""",
+                                    WHERE gp.uid=? AND gp.mode='review' AND date(it.graded_at)=?
+                                      AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0""",
                                  (uid, t))["n"]
             # 新题时长只统计纯新题组里已判分、未丢弃的逐题用时，日期与练习回溯一致。
             next_day = (datetime.date.fromisoformat(t) + datetime.timedelta(days=1)).isoformat()
@@ -6605,6 +6611,12 @@ class Handler(BaseHTTPRequestHandler):
             x["stem"] = plain_text(x["stem"], 140)
             if with_note:
                 x["note"] = notes.get(x["qid"]) or ""
+        exam_row = q_one("SELECT id,score,total,correct FROM exam_history WHERE user_id=? AND gid=? ORDER BY id DESC LIMIT 1",
+                         (uid, gid))
+        gp["exam_id"] = exam_row["id"] if exam_row else None
+        gp["exam_score"] = exam_row["score"] if exam_row else None
+        gp["exam_total"] = exam_row["total"] if exam_row else None
+        gp["exam_correct"] = exam_row["correct"] if exam_row else None
         gp["legacy"] = False
         return gp, items
 
@@ -6625,6 +6637,8 @@ class Handler(BaseHTTPRequestHandler):
             rows = q_all("""SELECT gp.gid, gp.mode, gp.answer_mode, gp.title, gp.scope, gp.size,
                                        gp.started, gp.ended, IFNULL(gp.total_ms,0) total_ms,
                                        IFNULL(gp.state,'open') state,
+                                       (SELECT eh.id FROM exam_history eh WHERE eh.user_id=gp.uid AND eh.gid=gp.gid ORDER BY eh.id DESC LIMIT 1) exam_id,
+                                       (SELECT eh.score FROM exam_history eh WHERE eh.user_id=gp.uid AND eh.gid=gp.gid ORDER BY eh.id DESC LIMIT 1) exam_score,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 THEN 1 ELSE 0 END) n,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND it.graded_at IS NOT NULL
                                                 THEN 1 ELSE 0 END) answered,
