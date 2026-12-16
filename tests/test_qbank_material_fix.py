@@ -29,7 +29,7 @@ ASSIGN_NAMES = {
     "_MAT_EXPLICIT", "_EXPLICIT_MAT_REFS",
     "_MAT_REVIEW_PTR", "_MAT_REVIEW_SHULIAO", "_MAT_REVIEW_ZHENGZHI",
     "MAT_REVIEW_STEM_SHORT", "MAT_REVIEW_STEM_LOGIC", "MAT_REVIEW_MAT_MIN",
-    "_MATERIAL_REVIEW_HIDDEN",
+    "_MATERIAL_REVIEW_HIDDEN", "_MATERIAL_EXTRA_VISIBLE",
     "_LEAK_CALLOUT", "_LEAK_BLOCKQUOTE", "_LEAK_LINE", "_ANS_LEAK_PATTERNS",
     "_DOUBT_HEAD",
 }
@@ -156,6 +156,27 @@ class MaterialVisibleRuleTest(unittest.TestCase):
         self.assertTrue(self.vis("言语理解与表达", "根据文意，本文主要说明了什么", mat))
         # 独立题固定问法不补
         self.assertFalse(self.vis("言语理解与表达", "依次填入画横线部分最恰当的一项是", mat))
+
+    def test_circled_para_question_is_visible(self):
+        """圈号段号 + 观点/是指/主要讲的是/内容是：篇章小题不能再被藏掉。"""
+        mat = "①北京故事的讲述……②胡同生活……③……④……"
+        for stem in ("第②段主要讲的是：", "在第②段中，“怀旧情怀”的“旧”是指：",
+                     "作者在第④段最想表达的观点是：", "第③段内容是针对哪项工作提出来的？",
+                     "根据第③段，下图所示形制与原文相符的是："):
+            self.assertTrue(self.vis("言语理解与表达", stem, mat), stem)
+        # 独立题固定问法仍不补
+        self.assertFalse(self.vis("言语理解与表达", "依次填入画横线部分最恰当的一项是", mat))
+
+    def test_manual_material_whitelist(self):
+        """无组头无段落编号的篇章组：逐题白名单放行，同组其它题不受影响。"""
+        mat = "科学向来和正确画等号……关于“祝融星”的风波……"
+        vis = self.ns["material_visible"]
+        self.assertTrue(vis("言语理解与表达", "“祝融星”的例子最适合作为下列哪项科学家精神的例证？",
+                            mat, "Me6316bc8c684ae", "4652263"))
+        self.assertTrue(vis("言语理解与表达", "勒维耶之所以提出了新行星假设，是因为：",
+                            mat, "Me6316bc8c684ae", "4652248"))
+        self.assertFalse(vis("言语理解与表达", "“祝融星”的例子最适合作为下列哪项科学家精神的例证？",
+                             mat, "Me6316bc8c684ae", "4652264"))
 
     def test_headerless_noise_is_hidden(self):
         mat = "某市汽车产业产销情况统计。"
@@ -351,18 +372,21 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         # with_material 7366→7386、shown_rule 4375→4395、shown_final 4706→4726，其余不变。
         # 2026-12-16 下午新增 35/36/37 三季模考卷 380 题：各 20 题带材料资料分析（恒显示，共 +60）→
         # with_material 7386→7446、shown_rule 4395→4455、shown_final 4726→4786，其余不变。
+        # 2026-12-16 篇章原文漏放修复：圈号段号/观点问法补 6 题（其中 5509664 原靠不确定题保护显示，
+        # 规则计数 +1、review -1），祝融星组逐题白名单 3 题 → 规则显示 4455→4464、review 331→330、
+        # hidden_final 2660→2652、shown_final 4786→4794。
         c = self.counts
         self.assertEqual(c["with_material"], 7446)
-        self.assertEqual(c["shown_rule"], 4455)
-        self.assertEqual(c["hidden_rule"], 2991)
-        self.assertEqual(c["review"], 331)
-        self.assertEqual(c["hidden_final"], 2660)
-        self.assertEqual(c["shown_final"], 4786)
+        self.assertEqual(c["shown_rule"], 4464)
+        self.assertEqual(c["hidden_rule"], 2982)
+        self.assertEqual(c["review"], 330)
+        self.assertEqual(c["hidden_final"], 2652)
+        self.assertEqual(c["shown_final"], 4794)
         self.assertEqual(c["ziliao_no_material"], 13)
 
     def test_review_by_module(self):
         self.assertEqual(self.counts["by_module"], {
-            "言语理解与表达": 218, "判断推理": 96, "数量关系": 15,
+            "言语理解与表达": 217, "判断推理": 96, "数量关系": 15,
             "常识判断": 1, "政治理论": 1,
         })
 
@@ -372,6 +396,16 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
             card = self.ns["clean_card"](r, reveal=False)
             self.assertEqual(card["material"], "", qid)
             self.assertEqual(card["material_hidden"], 1, qid)
+
+    def test_screenshot_questions_keep_material(self):
+        """2026-12-16 用户截图反馈的漏放题：做题页必须拿得到原文。"""
+        for qid in ("4652263", "5509668", "4652248", "4652250",
+                    "5509665", "5509666", "1752838", "2448582"):
+            r = dict(self.con.execute("SELECT * FROM questions WHERE qid=?", (qid,)).fetchone())
+            self.assertTrue(r["material"], qid)
+            card = self.ns["clean_card"](r, reveal=False)
+            self.assertEqual(card["material"], r["material"], qid)
+            self.assertEqual(card["material_hidden"], 0, qid)
 
     def test_judged_mismatch_35_are_hidden(self):
         """人工复核判定为误配的 35 题：material 必须为空串、material_hidden=1。"""
@@ -413,7 +447,7 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         self.assertEqual(hits, 190)
 
     def test_material_hidden_flag_distribution(self):
-        """全库 28287 题：material_hidden=1 只落在「本来有材料、被规则隐藏」的 2660 题上。
+        """全库 28287 题：material_hidden=1 只落在「本来有材料、被规则隐藏」的 2652 题上。
 
         本来就没材料的题（含 67 道题干带指代但无材料的题）与规则/保护放行的题都必须是 0。
         2026-12-15 复核补丁清空 5 题错配 material：旧值 2779 / 4568 → 2777 / 4565；
@@ -422,6 +456,7 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         2026-12-15 晚新增第二季模考卷 20 道带材料资料分析题（恒显示）→ 2660 / 4706。
         2026-12-16 新增第一季模考卷 20 道带材料资料分析题（恒显示）→ 2660 / 4726。
         2026-12-16 下午新增 35/36/37 三季模考卷 60 道带材料资料分析题（恒显示）→ 2660 / 4786。
+        2026-12-16 篇章原文漏放修复（圈号段落 + 祝融星组白名单）放行 8 题 → 2652 / 4794。
         """
         flag1 = flag0_with_material = flag0_without_material = 0
         bad = []
@@ -438,9 +473,9 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
             else:
                 flag0_without_material += 1
         self.assertEqual(bad, [])
-        self.assertEqual(flag1, 2660)
-        self.assertEqual(flag0_with_material, 4786)
-        self.assertEqual(flag0_without_material, 28287 - 2660 - 4786)
+        self.assertEqual(flag1, 2652)
+        self.assertEqual(flag0_with_material, 4794)
+        self.assertEqual(flag0_without_material, 28287 - 2652 - 4794)
 
 
 class OptionBodyDedupTest(unittest.TestCase):
@@ -501,7 +536,7 @@ class FrontendVersionSyncTest(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         js = APP_JS.read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261216j")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261216k")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
         self.assertIn("const APP_VER = '%s';" % meta, js)
 

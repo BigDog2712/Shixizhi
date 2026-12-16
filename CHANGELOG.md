@@ -7,6 +7,20 @@
 
 ## re1.2.0 — 2026-12-16
 
+### 追加（构建号 shixizhi-1.0.0-preview.20261216k）：篇章原文显示修复
+
+#### 更新说明（应用内公告原文）
+
+```
+修复：部分篇章阅读题未显示原文材料的问题。
+刷新页面即可生效。
+```
+
+- **版本号**：上一构建为 `shixizhi-1.0.0-preview.20261216j`，本次顺延为 **`shixizhi-1.0.0-preview.20261216k`**。`static/index.html` 的 `kg-app-ver` 与 3 处 `?v=`、`static/app.js` 的 `APP_VER`、`tests/test_qbank_material_fix.py` 的版本断言同步。
+- **根因**：`material_visible()` 的启发式隐藏规则把部分真篇章题的原文藏掉。一是题干写圈号段号「第④段」时，旧正则只认汉字/阿拉伯数字段号，且篇章问法不认「观点 / 是指 / 主要讲的是 / 内容是」；二是北京 2022「祝融星」一拖五组材料无组头声明、无段落编号，自动规则无法识别。
+- **修复**：`_PARA_STEM` 补圈号段号与上述问法；新增 `_MATERIAL_EXTRA_VISIBLE` 逐题放行祝融星组 4652248/4652250/4652263，不整组放大。题库原文未改动，只改展示规则。全库共 8 题恢复原文显示。
+- **验证**：`py_compile server.py`、`node --check static/app.js`、`git diff --check` 通过；`tests.test_qbank_material_fix` 44 项全通过，并新增截图回归用例。发布前生产快照 `D:/kaogong-backups/users-20261216-170018-b9291e-manual.db` 已校验 `integrity_check=ok`，账号 2 个、srs 2018、reviews 3189、notes 12。
+
 ### 追加（构建号 shixizhi-1.0.0-preview.20261216j）：模考待核对与选项标记复原
 
 #### 更新说明（应用内公告原文）
