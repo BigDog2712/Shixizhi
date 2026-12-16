@@ -296,7 +296,7 @@ def _readonly_db():
 
 @unittest.skipUnless(DB_PATH.exists(), "kaogong.db 不在，跳过题库全量口径复核")
 class MaterialCountsOnRealBankTest(unittest.TestCase):
-    """在本库 27777 题上复核规则口径（与交付汇总一致；2026-12-15 晚新增模考卷 130 题，其中 20 道资料分析带材料）。"""
+    """在本库 27907 题上复核规则口径（与交付汇总一致；2026-12-15 晚新增第二季模考卷 130 题、2026-12-16 新增第一季模考卷 130 题，各含 20 道带材料资料分析）。"""
 
     @classmethod
     def setUpClass(cls):
@@ -347,13 +347,15 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         # 其中 11 题原本靠不确定题保护显示 → review 342→331、hidden_final 2777→2660、shown_final 4569→4686。
         # 2026-12-15 晚新增模考卷 130 题：资料分析 111–130 共 20 题带材料且恒显示 →
         # with_material 7346→7366、shown_rule 4355→4375、shown_final 4686→4706，其余不变。
+        # 2026-12-16 新增第一季模考卷 130 题：同样 20 题带材料资料分析（恒显示）→
+        # with_material 7366→7386、shown_rule 4375→4395、shown_final 4706→4726，其余不变。
         c = self.counts
-        self.assertEqual(c["with_material"], 7366)
-        self.assertEqual(c["shown_rule"], 4375)
+        self.assertEqual(c["with_material"], 7386)
+        self.assertEqual(c["shown_rule"], 4395)
         self.assertEqual(c["hidden_rule"], 2991)
         self.assertEqual(c["review"], 331)
         self.assertEqual(c["hidden_final"], 2660)
-        self.assertEqual(c["shown_final"], 4706)
+        self.assertEqual(c["shown_final"], 4726)
         self.assertEqual(c["ziliao_no_material"], 13)
 
     def test_review_by_module(self):
@@ -409,13 +411,14 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         self.assertEqual(hits, 190)
 
     def test_material_hidden_flag_distribution(self):
-        """全库 27777 题：material_hidden=1 只落在「本来有材料、被规则隐藏」的 2777 题上。
+        """全库 27907 题：material_hidden=1 只落在「本来有材料、被规则隐藏」的 2660 题上。
 
         本来就没材料的题（含 67 道题干带指代但无材料的题）与规则/保护放行的题都必须是 0。
         2026-12-15 复核补丁清空 5 题错配 material：旧值 2779 / 4568 → 2777 / 4565；
         v20261215.4 回填 4 题材料（资料分析恒显示）→ 2777 / 4569；
         常识材料型题显示规则修复放行 117 题 → 现 2660 / 4686。
-        2026-12-15 晚新增模考卷 20 道带材料资料分析题（恒显示）→ 现 2660 / 4706。
+        2026-12-15 晚新增第二季模考卷 20 道带材料资料分析题（恒显示）→ 2660 / 4706。
+        2026-12-16 新增第一季模考卷 20 道带材料资料分析题（恒显示）→ 2660 / 4726。
         """
         flag1 = flag0_with_material = flag0_without_material = 0
         bad = []
@@ -433,8 +436,8 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
                 flag0_without_material += 1
         self.assertEqual(bad, [])
         self.assertEqual(flag1, 2660)
-        self.assertEqual(flag0_with_material, 4706)
-        self.assertEqual(flag0_without_material, 27777 - 2660 - 4706)
+        self.assertEqual(flag0_with_material, 4726)
+        self.assertEqual(flag0_without_material, 27907 - 2660 - 4726)
 
 
 class OptionBodyDedupTest(unittest.TestCase):
@@ -495,7 +498,7 @@ class FrontendVersionSyncTest(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         js = APP_JS.read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261215c")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261216h")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
         self.assertIn("const APP_VER = '%s';" % meta, js)
 
