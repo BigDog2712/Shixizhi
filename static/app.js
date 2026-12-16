@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261215c';
+const APP_VER = 'shixizhi-1.0.0-preview.20261216c';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -142,6 +142,20 @@ function optBody(o) {
   const raw = String(o.html || esc(o.label || '') || '').trim();
   return raw === String(o.key || '') ? '' : raw;
 }
+/* 选项右下角的「我选的」标记：只标用户真正点过的那一项，正确答案另有自己的徽标。
+   全站统一这一种写法（复习 / 练习 / 交卷后解析），不再出现「已选 / 你选 / 你的选择」三种说法。
+   · chosen 为空（没作答）或这一项不是用户所选 → 返回空串
+   · 用户选的正好是正确答案 → 一个徽标同时说清两件事：「正确答案 · 我选的 X」
+   · class 只有 ok（选对）/ bad（选错）两档，暗色模式沿用既有的 .opt-picked.ok / .bad 规则 */
+function pickBadge(o, chosen, ansKey) {
+  if (!o || !chosen) return '';
+  const key = String(o.key || '');
+  if (!key) return '';
+  if (String(chosen).toUpperCase() !== key.toUpperCase()) return '';
+  const isAns = String(ansKey || '').toUpperCase() === key.toUpperCase();
+  const label = isAns ? `正确答案 · 我选的 ${esc(key)}` : `我选的 ${esc(key)}`;
+  return `<span class="opt-picked ${isAns ? 'ok' : 'bad'}">${label}</span>`;
+}
 /* 视图容器：所有 viewXxx 都往这里写。外层 #app 只负责宽度与内边距，
    代看时的只读条 / 实时卡（#coach-shell）挂在它上面，因此不会被视图重绘冲掉。 */
 const app = document.getElementById('app-body');
@@ -150,7 +164,7 @@ document.getElementById('skip-to-content')?.addEventListener('click', () => {
 });
 let BOOT = null;
 
-const state = { session: null, exam: null, ink: Object.create(null), inkTxt: Object.create(null), inkRef: null, ul: Object.create(null), gradeCtx: null };
+const state = { session: null, exam: null, ink: Object.create(null), inkTxt: Object.create(null), inkRef: null, ul: Object.create(null), gradeCtx: null, reportAnaOpen: false };
 
 /* ---------- 功能2：限时模式配置 ---------- */
 const LIMIT_DEFAULT = {
@@ -1505,7 +1519,7 @@ function ensureGid(S) {
   S.gidPending = (async () => {
     try {
       const r = await POST('/api/practice/start', {
-        mode: S.mode,
+        mode: S.mode === 'exam' ? 'exam' : S.mode,
         answer_mode: isDeferred(S) ? 'deferred' : 'instant',
         title: (S.cfg && S.cfg.title) || PRACTICE_TITLE[S.mode] || MODE_LABEL[S.mode] || '练习',
         scope: practiceScope(S.cfg),
@@ -1795,7 +1809,7 @@ function renderCard() {
   if (revNeedFull) revFetchFull(S, revNeedFull);
 }
 
-/* ---------- 模拟考试倒计时：到点自动交卷 ----------
+/* ---------- 模拟考试倒计时：到点提示，允许完成后手动交卷 ----------
    用「绝对截止时间」算剩余，切到别的页面 / 锁屏再回来时间照样走；
    但暂停（点计时胶囊、切后台、离开答题页）与本题/累计计时共用同一个开关：
    暂停时记下 examPausedAt、剩余冻结，继续时把暂停时长补回 examDeadline。
@@ -1817,10 +1831,14 @@ function startExamCountdown() {
     const left = examLeftMs(S);
     el.textContent = fmt(Math.floor(left / 1000));
     el.parentElement.classList.toggle('low', !paused && left <= 5 * 60000);
-    el.parentElement.title = paused ? '模考计时已暂停，点击计时胶囊继续' : '模考剩余时间：到时自动交卷';
-    if (left <= 0 && !paused) {
+    el.parentElement.title = paused ? '模考计时已暂停，点击计时胶囊继续' : '模考剩余时间：到时提示，可继续作答并手动交卷';
+    if (left <= 0 && !paused && !S.examTimeUpNotified) {
+      S.examTimeUpNotified = true;
+      el.textContent = '00:00';
+      el.parentElement.classList.add('time-up');
+      toast('模考时间到，可继续完成答题，准备好后手动交卷');
+      try { saveSession(); } catch (e) { }
       clearInterval(EXAM_TIMER); EXAM_TIMER = null;
-      deferredSubmit(true);            // 时间到：直接交卷（未答按答错计）
     }
   };
   tick();
@@ -2957,18 +2975,22 @@ function renderOptions() {
       <p class="sub rev-pick-tip">按 1 / 2 / 3 / 4 选 A / B / C / D · 作答后再按 1 / 2 / 3 / 4 选掌握程度，选完自动下一题</p>`;
     box.querySelectorAll('.opt').forEach(el => bindPick(el, () => revPick(el.dataset.key)));
   } else if (!answerable && S.phase === 'answer') {
-    // 复习：正确项直接点亮；点过选项的，把选错的那一项也标红，一眼看出错在哪
+    // 复习：正确项直接点亮；点过的那一项在右下角标「我选的 X」，一眼看出当时选的是哪个
+    const ansKey = (S.full && S.full.answer) || '';
     box.innerHTML = `<div class="opts">` + opts.map(o => {
       let cls = 'opt';
       if (o.is_answer) cls += ' ans-key' + (S.chosen === o.key ? ' correct' : '');
       else if (S.chosen === o.key) cls += ' wrong';
+      // 一项只出一个徽标：所选正好是正确答案时由 pickBadge 一并说清，不再并排两条
+      const badge = pickBadge(o, S.chosen, ansKey)
+        || (o.is_answer ? '<span class="ans-badge" style="color:var(--ok);font-weight:800">✔ 正确</span>' : '');
       return `<div class="${cls}">
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${o.is_answer ? '<span class="ans-badge" style="color:var(--ok);font-weight:800">✔ 正确</span>'
-          : (S.chosen === o.key ? '<span style="color:var(--bad);font-weight:800">✗ 你选</span>' : '')}
+        ${badge}
       </div>`;
     }).join('') + `</div>`;
   } else {
+    const ansKey = (S.phase === 'answer' && S.full && S.full.answer) || '';
     box.innerHTML = `<div class="opts">` + opts.map(o => {
       let cls = 'opt';
       if (S.phase === 'answer') {
@@ -2977,9 +2999,14 @@ function renderOptions() {
         if (S.chosen === o.key && o.is_answer) cls += ' correct';
       }
       const clickable = (answerable && S.phase === 'question');
+      // 揭晓后：所选那一项一律带文字标记（不能只靠边框颜色），正确项另有「✔ 正确」
+      const badge = S.phase === 'answer'
+        ? (pickBadge(o, S.chosen, ansKey)
+          || (o.is_answer ? '<span class="opt-picked ok">✔ 正确</span>' : ''))
+        : '';
       return `<div class="${cls}" ${clickable ? `data-key="${o.key}"` : ''}>
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${S.phase === 'answer' && o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔ 正确</span>' : ''}
+        ${badge}
       </div>`;
     }).join('') + `</div>`;
     if (answerable && S.phase === 'question') {
@@ -4466,6 +4493,36 @@ function renderReport() {
     const i = +b.dataset.i; renderReportAnalysis('all', i);
   });
 }
+/* 交卷后的解析默认折叠：先看选项、先看「我选的」，想深究再点开解析。
+   结构与复习页同款（.rev-ana / .rev-fold / .rev-fold-body[hidden]），每次翻到一题都从收起开始。
+   ⚠ 折叠体只包解析，不包自评按钮与笔记，键盘 1/2/3/4 的记忆强度自评不受影响。 */
+function anaFoldHtml(c) {
+  const open = !!state.reportAnaOpen;
+  return `<div class="rev-ana ra-ana">
+      <button class="rev-fold" id="ra-ana-toggle" type="button" aria-expanded="${open ? 'true' : 'false'}">
+        <span class="rev-fold-ico">${open ? '▾' : '▸'}</span><b>解析</b>
+        <small>${open ? '点这里收起' : '点这里展开'}</small>
+      </button>
+      <div class="rev-fold-body" id="ra-ana-body" ${open ? '' : 'hidden'}>
+        ${revealHtml(c)}
+      </div>
+    </div>`;
+}
+function toggleReportAna(force) {
+  const next = (force === undefined) ? !state.reportAnaOpen : !!force;
+  state.reportAnaOpen = next;
+  const btn = document.getElementById('ra-ana-toggle');
+  const body = document.getElementById('ra-ana-body');
+  if (body) body.hidden = !next;
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(next));
+    const ico = btn.querySelector('.rev-fold-ico');
+    if (ico) ico.textContent = next ? '▾' : '▸';
+    const sm = btn.querySelector('small');
+    if (sm) sm.textContent = next ? '点这里收起' : '点这里展开';
+  }
+  return next;
+}
 /* 解析浏览：filter=all|wrong，pos 为该列表内的位置。
    ctx 让「练习报告」与「今日回溯」共用同一套界面：
    back/backLabel/doneLabel 控制入口文案，history 时标出超时，grade=false 时隐藏记忆强度自评。 */
@@ -4475,6 +4532,8 @@ function analysisPage(rows, filter, pos, ctx) {
   const list = rows.map((r, i) => ({ r, i })).filter(x => filter === 'all' || !x.r.right);
   if (!list.length) return back();
   pos = Math.max(0, Math.min(list.length - 1, pos));
+  // 每进入（含翻到下一题）都从「解析收起」开始：先看选项与所选，再决定是否展开解析
+  state.reportAnaOpen = false;
   const { r, i } = list[pos], c = r.full;
   const verdict = ctx.review
     ? (r.right ? `<span class="tag review">✓ 当时自评：记得 · 正确答案 ${esc(c.answer)}</span>`
@@ -4500,10 +4559,14 @@ function analysisPage(rows, filter, pos, ctx) {
       </div>
       ${c.material ? `<details class="material-wrap"><summary style="cursor:pointer;color:var(--brand);margin-bottom:8px">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
       <div class="stem">${c.stem || '<i>（题干为图片，见下方选项）</i>'}</div>
-      <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''} ${r.chosen === o.key && o.is_answer ? 'correct' : ''} ${r.chosen === o.key && !o.is_answer ? 'wrong' : ''}">
+      <div class="opts">${c.options.map(o => {
+        // 选项与所选一律按大写比，避免大小写差异让边框与徽标说法不一致
+        const isPicked = !!r.chosen && String(o.key || '').toUpperCase() === String(r.chosen).toUpperCase();
+        return `<div class="opt ${o.is_answer ? 'show-ans' : ''} ${isPicked && o.is_answer ? 'correct' : ''} ${isPicked && !o.is_answer ? 'wrong' : ''}">
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${o.is_answer ? '<span class="opt-picked ok">正确答案</span>' : (r.chosen === o.key ? '<span class="opt-picked bad">你的选择</span>' : '')}
-      </div>`).join('')}</div>
+        ${pickBadge(o, r.chosen, c.answer) || (o.is_answer ? '<span class="opt-picked ok">正确答案</span>' : '')}
+      </div>`;
+      }).join('')}</div>
       <div class="qtools" style="margin-top:14px">
         <button class="qtool ${c.fav ? 'on' : ''}" id="ra-fav">${c.fav ? '★ 已收藏' : '☆ 收藏'}</button>
         <a class="qtool" href="#/detail?id=${c.id}">🔍 完整标注</a>
@@ -4520,7 +4583,7 @@ function analysisPage(rows, filter, pos, ctx) {
         <span class="g-tip" id="ra-grade-tip">${r.rated ? '已写入复习计划' : `自评后写入复习计划（键盘 1/2/3/4）· 不自评则按「${r.right ? '一般' : '忘记'}」记录`}</span>
       </div>`)}
       ${noteBox(c)}
-      ${revealHtml(c)}
+      ${anaFoldHtml(c)}
     </article>
     <div class="row deferred-nav">
       <button class="btn ghost" id="ra-prev" ${pos === 0 ? 'disabled' : ''}>← 上一题</button>
@@ -4571,9 +4634,10 @@ function renderReportAnalysis(filter, pos) {
 }
 
 /* 今日回溯：点某一组 → 直接用「交卷后解析」那套界面看这组的每一题 */
-async function rvGroupAnalysis(gid, filter, pos) {
+async function rvGroupAnalysis(gid, filter, pos, day) {
   let d;
-  try { d = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(gid)); }
+  const dayArg = day ? '&day=' + encodeURIComponent(day) : '';
+  try { d = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(gid) + dayArg); }
   catch (e) { alert('加载失败：' + (e.message || e)); return; }
   const gp = d.group || {}, items = d.items || [];
   const rows = items.map(it => ({
@@ -5621,7 +5685,7 @@ async function viewToday() {
       if (!items) {
         body.innerHTML = '<div class="loading">加载题目…</div>';
         try {
-          const dd = await API('/api/practice/group?gid=' + encodeURIComponent(g.gid));
+          const dd = await API('/api/practice/group?gid=' + encodeURIComponent(g.gid) + (g.mode === 'exam' ? '&day=' + encodeURIComponent(d.date) : ''));
           items = dd.items || [];
         } catch (e) {
           body.innerHTML = `<p class="sub" style="color:var(--bad);padding:12px">加载失败：${esc(e.message || e)}</p>`;
@@ -5632,10 +5696,10 @@ async function viewToday() {
       body.innerHTML = rvItemsHtml(g, items);
       body.querySelectorAll('.rv-ana').forEach(b => b.onclick = (ev) => {
         ev.stopPropagation();
-        rvGroupAnalysis(g.gid, b.dataset.filter, 0);
+        rvGroupAnalysis(g.gid, b.dataset.filter, 0, d.date);
       });
       body.querySelectorAll('tr.rv-row').forEach((tr, i) => {
-        tr.onclick = () => rvGroupAnalysis(g.gid, 'all', i);
+        tr.onclick = () => rvGroupAnalysis(g.gid, 'all', i, d.date);
       });
       const rvRedo = body.querySelector('.rv-redo');
       if (rvRedo) rvRedo.onclick = async (ev) => {
@@ -5643,7 +5707,7 @@ async function viewToday() {
         rvRedo.disabled = true; rvRedo.textContent = '准备中…';
         try {
           // 需要题目的题库主键（ids 模式按 id 取题），组明细里一次取全
-          const dd = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(g.gid));
+          const dd = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(g.gid) + (g.mode === 'exam' ? '&day=' + encodeURIComponent(d.date) : ''));
           const ids = (dd.items || []).map(x => x.card && x.card.id).filter(Boolean);
           if (!ids.length) { alert('这组没有可重做的题（题目可能已下架）'); rvRedo.disabled = false; return; }
           startSession({ mode: 'ids', ids, size: ids.length, revMode: g.mode === 'review', title: '回溯重做 · ' + (g.title || RV_MODE[g.mode] || '练习') });
@@ -6880,7 +6944,7 @@ function learnRecentHtml(data) {
     const status = group.state === 'done' ? '已完成' : group.state === 'aborted' ? '已放弃' : '未完成';
     const link = '#/today?' + buildQ({ date: data.date, gid: group.gid, from: 'learn' });
     return `<li><a href="${esc(link)}"><span class="work-icon">${uiIcon(group.mode === 'exam' ? 'exam' : group.mode === 'review' ? 'review' : 'study')}</span>
-      <span><strong>${title}</strong><small>${hubCount(group.answered)} / ${hubCount(group.n)} 题 · ${status}</small></span>${uiIcon('arrow')}</a></li>`;
+      <span><strong>${title}</strong><small>${group.scope ? esc(group.scope) + ' · ' : ''}${hubCount(group.answered)} / ${hubCount(group.n)} 题 · ${status}</small></span>${uiIcon('arrow')}</a></li>`;
   }).join('')}</ul>`;
 }
 

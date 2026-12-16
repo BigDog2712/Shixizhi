@@ -494,7 +494,7 @@ def now():
 def done_by_day(uid, since=None):
     """按天统计「完成题数」，全站统一口径（总览 / 今日回溯 / 热力图 / 打卡 / 陪伴者看板）。
 
-    一次判分算一题：practice_items 里 graded_at 非空的那些行，按所属组的开始日期归到某天。
+    一次判分算一题：practice_items 里 graded_at 非空的那些行，按逐题判分日期归到某天。
     同一道题在不同组里各做一次就算两题——这样和「今日回溯」里逐组的 已答 N 题 逐行对得上
     （旧口径用 reviews 的 COUNT(DISTINCT qid)，同一题重做会被并成一题，所以永远对不上）。
     丢弃掉的题（dropped=1）不计入。
@@ -502,20 +502,26 @@ def done_by_day(uid, since=None):
     分组功能上线前的旧作答没有 practice_items，退回到 reviews 里那些「当天不在任何组内」的记录，
     历史热力图才不会一上线就被清零。
     """
-    w1 = " AND date(gp.started)>=?" if since else ""
+    w1 = " AND date(CASE WHEN gp.mode='exam' THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at) ELSE it.graded_at END)>=?" if since else ""
     w2 = " AND date(r.ts)>=?" if since else ""
     args = [uid] + ([since] if since else []) + [uid] + ([since] if since else []) + [uid]
     rows = q_all(f"""
         SELECT d, SUM(n) n FROM (
-            SELECT date(gp.started) d, COUNT(*) n
+            SELECT date(CASE WHEN gp.mode='exam' THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at)
+                             ELSE it.graded_at END) d, COUNT(*) n
               FROM practice_items it JOIN practice_groups gp ON gp.gid=it.gid
-             WHERE gp.uid=? AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0{w1}
+             WHERE gp.uid=? AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0
+               AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>''){w1}
              GROUP BY d
             UNION ALL
             SELECT date(r.ts) d, COUNT(*) n FROM reviews r
              WHERE r.user_id=?{w2}
                AND NOT EXISTS (SELECT 1 FROM practice_items it JOIN practice_groups gp ON gp.gid=it.gid
-                                WHERE gp.uid=? AND date(gp.started)=date(r.ts) AND it.qid=r.qid)
+                                WHERE gp.uid=? AND it.qid=r.qid AND it.graded_at IS NOT NULL
+                                  AND date(CASE WHEN gp.mode='exam'
+                                                THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at)
+                                                ELSE it.graded_at END)=date(r.ts)
+                                  AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>''))
              GROUP BY d
         ) GROUP BY d""", tuple(args))
     return {r["d"]: int(r["n"] or 0) for r in rows if r["d"]}
@@ -1742,6 +1748,7 @@ def ensure_tables():
         ("review_ms", "ALTER TABLE study_time ADD COLUMN review_ms INTEGER DEFAULT 0"),
         # 练习题里被丢弃的行：保留痕迹（回溯里显示「已丢弃」），但不计入任何题数统计
         ("dropped", "ALTER TABLE practice_items ADD COLUMN dropped INTEGER DEFAULT 0"),
+        ("answered_at", "ALTER TABLE practice_items ADD COLUMN answered_at TEXT DEFAULT ''"),
     ):
         try:
             db().execute(_ddl)
@@ -1900,7 +1907,9 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("修复：模拟考试（整套作答）暂停计时后「剩余」倒计时仍在继续的问题，现在两者共用同一个暂停开关，暂停期间剩余时间冻结，继续后从暂停处接着倒计时。\n"
+APP_RELEASE_NOTES = ("优化：模考到时改为提示，允许继续作答并手动交卷；\n"
+                     "优化：整卷模考作答按题目实际完成日期计入每日学习，跨日数据分别归档；今日正确率纳入当日完成的模考题；\n"
+                     "新增：交卷解析标出所选选项。\n"
                      "刷新页面即可生效。")
 
 
@@ -3513,6 +3522,9 @@ class Handler(BaseHTTPRequestHandler):
             gp, items = got
             # full=1：把每题的完整卡片（材料/选项/官方解析/收藏）一起带回，
             # 让回溯能直接复用「交卷后解析」那套界面，不用逐题再请求
+            group_day = (g("day") or "").strip()
+            if group_day and gp.get("mode") == "exam":
+                items = [x for x in items if str(x.get("answered_at") or x.get("graded_at") or "")[:10] == group_day]
             if g("full") == "1":
                 ids = [x["id"] for x in items if x.get("id")]
                 cards = {}
@@ -3880,8 +3892,12 @@ class Handler(BaseHTTPRequestHandler):
                               (uid, t))["n"]
             review_today = q_one("""SELECT COUNT(*) n FROM practice_items it
                                     JOIN practice_groups gp ON gp.gid=it.gid
-                                    WHERE gp.uid=? AND gp.mode='review' AND date(gp.started)=?
-                                      AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0""",
+                                    WHERE gp.uid=? AND gp.mode IN ('review','exam')
+                                      AND date(CASE WHEN gp.mode='exam'
+                                                    THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at)
+                                                    ELSE it.graded_at END)=?
+                                      AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0
+                                      AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>'')""",
                                  (uid, t))["n"]
             # 新题时长只统计纯新题组里已判分、未丢弃的逐题用时，日期与练习回溯一致。
             next_day = (datetime.date.fromisoformat(t) + datetime.timedelta(days=1)).isoformat()
@@ -4319,7 +4335,7 @@ class Handler(BaseHTTPRequestHandler):
                       JOIN practice_groups gp ON gp.gid = it.gid
                      WHERE gp.uid = ? AND it.graded_at IS NOT NULL
                        AND IFNULL(it.dropped, 0) = 0
-                       AND IFNULL(gp.mode, '') <> 'review'
+                       AND IFNULL(gp.mode, '') NOT IN ('review','exam')
                        AND TRIM(IFNULL(it.choice, '')) <> ''
                        AND TRIM(IFNULL(it.answer, '')) <> ''
                 )
@@ -4327,6 +4343,17 @@ class Handler(BaseHTTPRequestHandler):
                        CASE WHEN UPPER(c.ch) = UPPER(c.an) THEN 1 ELSE 0 END ok
                   FROM cand c JOIN qdb.questions q ON q.qid = c.qid
                  WHERE c.rn = 1""", (uid,))
+            exam_rows = q_all("""
+                SELECT date(COALESCE(NULLIF(it.answered_at,''),it.graded_at)) d,
+                       q.module m, q.category cat,
+                       CASE WHEN UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer)) THEN 1 ELSE 0 END ok
+                  FROM practice_items it
+                  JOIN practice_groups gp ON gp.gid = it.gid
+                  JOIN qdb.questions q ON q.qid = it.qid
+                 WHERE gp.uid = ? AND gp.mode = 'exam' AND it.graded_at IS NOT NULL
+                   AND IFNULL(it.dropped, 0) = 0
+                   AND TRIM(IFNULL(it.choice, '')) <> ''
+                   AND TRIM(IFNULL(it.answer, '')) <> ''""", (uid,))
             review_rows = q_all("""
                 SELECT substr(IFNULL(it.graded_at, gp.started), 1, 10) d,
                        q.module m, q.category cat,
@@ -4387,7 +4414,7 @@ class Handler(BaseHTTPRequestHandler):
                     res["by_day_category"] = dc
                 return res
 
-            return self._send(200, {"first": _pack(first_rows, True),
+            return self._send(200, {"first": _pack(first_rows + exam_rows, True),
                                     "review": _pack(review_rows)})
 
         if path == "/api/accuracy/summary":
@@ -4400,18 +4427,31 @@ class Handler(BaseHTTPRequestHandler):
             t = today()
             rows = q_all("""
                 WITH cand AS (
-                    SELECT it.qid qid, substr(IFNULL(it.graded_at, gp.started), 1, 10) d,
+                    SELECT it.qid qid, date(CASE WHEN gp.mode='exam'
+                                                   THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at)
+                                                   ELSE COALESCE(NULLIF(it.answered_at,''),it.graded_at) END) d,
                            CASE WHEN UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer)) THEN 1 ELSE 0 END ok,
                            ROW_NUMBER() OVER (PARTITION BY it.qid
                                               ORDER BY IFNULL(it.graded_at, gp.started), it.gid) rn
                       FROM practice_items it JOIN practice_groups gp ON gp.gid = it.gid
                      WHERE gp.uid = ? AND it.graded_at IS NOT NULL
-                       AND IFNULL(it.dropped, 0) = 0 AND IFNULL(gp.mode, '') <> 'review'
+                                   AND IFNULL(it.dropped, 0) = 0
+                       AND IFNULL(gp.mode, '') NOT IN ('review','exam')
                        AND TRIM(IFNULL(it.choice, '')) <> '' AND TRIM(IFNULL(it.answer, '')) <> ''
+                ), exam_rows AS (
+                    SELECT it.qid qid, date(COALESCE(NULLIF(it.answered_at,''),it.graded_at)) d,
+                           CASE WHEN UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer)) THEN 1 ELSE 0 END ok
+                      FROM practice_items it JOIN practice_groups gp ON gp.gid=it.gid
+                     WHERE gp.uid=? AND gp.mode='exam' AND it.graded_at IS NOT NULL
+                       AND IFNULL(it.dropped,0)=0 AND TRIM(IFNULL(it.choice,''))<>''
+                       AND TRIM(IFNULL(it.answer,''))<>''
                 )
                 SELECT c.d d, q.module m, c.ok ok
                   FROM cand c JOIN qdb.questions q ON q.qid = c.qid
-                 WHERE c.rn = 1""", (uid,))
+                 WHERE c.rn = 1
+                UNION ALL
+                SELECT e.d d, q.module m, e.ok ok
+                  FROM exam_rows e JOIN qdb.questions q ON q.qid=e.qid""", (uid, uid))
 
             def pack(subset):
                 by_mod = {}
@@ -4899,15 +4939,18 @@ class Handler(BaseHTTPRequestHandler):
                 # 不写判分时间 → 不计入今日完成题数/正确率，也不参与「做过」的判断；
                 # 冲突更新时用 COALESCE 保住先前已判分的时间，别把答过的题改回未答。
                 graded = None if it.get("skip") else ts
-                db().execute("""INSERT INTO practice_items(gid,uid,qid,pos,choice,answer,correct,timeout,ms,graded_at)
-                                VALUES(?,?,?,?,?,?,?,?,?,?)
+                answered_at = ts if choice else ""
+                db().execute("""INSERT INTO practice_items(gid,uid,qid,pos,choice,answer,correct,timeout,ms,graded_at,answered_at)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?)
                                 ON CONFLICT(gid,qid) DO UPDATE SET
                                   choice=excluded.choice, answer=excluded.answer,
                                   correct=excluded.correct, timeout=excluded.timeout,
                                   ms=excluded.ms,
                                   graded_at=COALESCE(excluded.graded_at, practice_items.graded_at),
+                                  answered_at=CASE WHEN excluded.choice<>'' AND IFNULL(practice_items.answered_at,'')=''
+                                                   THEN excluded.answered_at ELSE practice_items.answered_at END,
                                   pos=CASE WHEN excluded.pos>0 THEN excluded.pos ELSE practice_items.pos END""",
-                             (gid, uid, qid, pos, choice, ans, correct, timeout, ms, graded))
+                             (gid, uid, qid, pos, choice, ans, correct, timeout, ms, graded, answered_at))
             if p.get("finish"):
                 db().execute("""UPDATE practice_groups SET state='done', ended=?, total_ms=?
                                 WHERE gid=? AND uid=?""",
@@ -5542,8 +5585,12 @@ class Handler(BaseHTTPRequestHandler):
         review_cfg = review_preferences(uid)
         completed_today = q_one("""SELECT COUNT(*) n FROM practice_items it
                                   JOIN practice_groups gp ON gp.gid=it.gid
-                                  WHERE gp.uid=? AND gp.mode='review' AND date(gp.started)=?
-                                    AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0""", (uid, t))["n"]
+                                  WHERE gp.uid=? AND gp.mode IN ('review','exam')
+                                    AND date(CASE WHEN gp.mode='exam'
+                                                  THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at)
+                                                  ELSE it.graded_at END)=?
+                                    AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0
+                                    AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>'')""", (uid, t))["n"]
         return self._send(200, {"today": today_n, "plan": plan,
                                 "pacing": get_user_setting(uid, "review_pacing", "std") or "std",
                                 "review_settings": review_cfg,
@@ -6532,7 +6579,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             items = q_all("""SELECT it.qid, it.pos, it.choice, IFNULL(it.answer, s.answer) answer,
                                     IFNULL(it.correct,0) correct, IFNULL(it.timeout,0) timeout,
-                                    IFNULL(it.ms,0) ms, it.graded_at, IFNULL(it.dropped,0) dropped,
+                                    IFNULL(it.ms,0) ms, it.graded_at, IFNULL(it.answered_at,'') answered_at,
+                                    IFNULL(it.dropped,0) dropped,
                                     s.id, s.module, s.category, s.kadian, s.stem
                              FROM practice_items it LEFT JOIN qdb.questions s ON s.qid=it.qid
                              WHERE it.gid=? AND it.uid=? ORDER BY it.pos, it.rowid""", (gid, uid))
@@ -6541,7 +6589,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 安全前提仍是 practice_groups.gid 是主键（组已按 uid 校验过）。
                 items = q_all("""SELECT it.qid, it.pos, it.choice, IFNULL(it.answer, s.answer) answer,
                                         IFNULL(it.correct,0) correct, IFNULL(it.timeout,0) timeout,
-                                        IFNULL(it.ms,0) ms, it.graded_at, IFNULL(it.dropped,0) dropped,
+                                        IFNULL(it.ms,0) ms, it.graded_at, IFNULL(it.answered_at,'') answered_at,
+                                        IFNULL(it.dropped,0) dropped,
                                         s.id, s.module, s.category, s.kadian, s.stem
                                  FROM practice_items it LEFT JOIN qdb.questions s ON s.qid=it.qid
                                  WHERE it.gid=? ORDER BY it.pos, it.rowid""", (gid,))
@@ -6587,8 +6636,17 @@ class Handler(BaseHTTPRequestHandler):
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 THEN IFNULL(it.ms,0) ELSE 0 END) spent_ms,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=1 THEN 1 ELSE 0 END) dropped_n
                                 FROM practice_groups gp LEFT JOIN practice_items it ON it.gid=gp.gid
-                                WHERE gp.uid=? AND date(gp.started)=?
-                                GROUP BY gp.gid ORDER BY gp.started DESC""", (uid, day))
+                                  AND (gp.mode<>'exam' OR
+                                       date(COALESCE(NULLIF(it.answered_at,''),it.graded_at))=? OR
+                                       (it.graded_at IS NULL AND IFNULL(gp.state,'open')<>'done'
+                                        AND date(gp.started)=?))
+                                WHERE gp.uid=? AND (
+                                  (gp.mode<>'exam' AND date(gp.started)=?) OR
+                                  (gp.mode='exam' AND (
+                                    (IFNULL(gp.state,'open')<>'done' AND date(gp.started)=?) OR
+                                    EXISTS (SELECT 1 FROM practice_items ix
+                                      WHERE ix.gid=gp.gid AND date(COALESCE(NULLIF(ix.answered_at,''),ix.graded_at))=?))))
+                                GROUP BY gp.gid ORDER BY gp.started DESC""", (day, day, uid, day, day, day))
             # 今天之前上线、没有分组记录的旧作答：合成一个「历史记录」组，如实标注未保存选项
             legacy = q_all("""SELECT r.qid, r.grade, r.ts, IFNULL(r.timeout,0) timeout,
                                      s.id, s.module, s.category, s.stem, s.answer
@@ -6598,7 +6656,10 @@ class Handler(BaseHTTPRequestHandler):
                                           WHERE r2.user_id=r.user_id AND r2.qid=r.qid AND date(r2.ts)=?)
                                 AND r.qid NOT IN (SELECT it.qid FROM practice_items it
                                                   JOIN practice_groups gp ON gp.gid=it.gid
-                                                  WHERE gp.uid=? AND date(gp.started)=?)
+                                                  WHERE gp.uid=? AND date(CASE WHEN gp.mode='exam'
+                                                    THEN COALESCE(NULLIF(it.answered_at,''),it.graded_at,gp.started)
+                                                    ELSE gp.started END)=?
+                                                    AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>'') )
                               ORDER BY r.id""", (uid, day, day, uid, day))
         groups = []
         for r in rows:
