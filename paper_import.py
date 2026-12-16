@@ -146,7 +146,9 @@ def normalize_payload(payload):
             raise ValueError("第 %d 题选项少于 2 个" % i)
         answer = str(raw.get("answer") or "").strip().upper()
         keys = [o["key"] for o in opts]
-        if answer not in keys:
+        # 允许空答案：仅拆分题干入题库、暂未作答时 answer 留空，选项 is_answer 全为 False；
+        # 写了答案就必须落在选项键里，避免脏数据。
+        if answer and answer not in keys:
             raise ValueError("第 %d 题答案 %r 不在选项 %s 里" % (i, answer, keys))
         for o in opts:
             o["is_answer"] = (o["key"] == answer)
