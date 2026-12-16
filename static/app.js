@@ -134,7 +134,7 @@ async function POST(p, b) {
   catch (e) { throw new ApiError('服务器返回数据异常，请重试', r.status); }
 }
 function onExpired() { setTok(''); showLogin('登录已失效，请重新登录'); }
-const esc = (s) => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 /* 选项正文：题库里部分选项的 label/html 就是字母本身（如 {"key":"A","label":"A","html":"A"}），
    左侧已有 <span class="k">A</span> 字母徽标，正文再显示一次会变成「A A」重复字母。
    这里当正文恰好等于选项 key 时留空，只保留左侧字母徽标。（纯显示修正，不碰判分） */
@@ -3270,7 +3270,7 @@ function revealHtml(f) {
   if (!f) return '';
   return `<div class="reveal">
       ${aiAnalysisHtml(f.ai)}
-      ${f.fb ? `<div class="sec fenbi"><h4>粉笔解析${f.fb.rate ? `<span class="fb-meta">全站正确率 ${esc(f.fb.rate)}</span>` : ''}${f.fb.wrong ? `<span class="fb-meta">易错项 ${esc(f.fb.wrong)}</span>` : ''}</h4><div class="fb-text">${esc(f.fb.analysis)}</div></div>` : ''}
+      ${f.fb ? `<div class="sec fenbi"><h4>粉笔解析${f.fb.rate ? `<span class="fb-meta">全站正确率 ${esc(f.fb.rate)}</span>` : ''}${f.fb.wrong ? `<span class="fb-meta">易错项 ${esc(f.fb.wrong)}</span>` : ''}</h4>${f.fb.changed ? '<p class="fb-note">题库原答案已按粉笔官方答案校正；下方 AI 解析为校正前推演，仅供参考。</p>' : ''}<div class="fb-text">${esc(f.fb.analysis)}</div></div>` : ''}
       ${f.mother ? `<div class="sec mother"><h4>🧩 母题抽象</h4>${inlineMd(f.mother)}</div>` : ''}
       ${f.reasoning ? `<div class="sec"><h4>🔗 推理链</h4>${inlineMd(f.reasoning)}</div>` : ''}
       ${f.fastest ? `<div class="sec fastest"><h4>⚡ 最快解法</h4>${inlineMd(f.fastest)}</div>` : ''}
@@ -4496,8 +4496,8 @@ function renderReport(sessionOverride, archiveCtx) {
     const i = +b.dataset.i; renderReportAnalysis('all', i, S, archiveCtx);
   });
 }
-/* 交卷后的解析默认折叠：先看选项、先看「我选的」，想深究再点开解析。
-   结构与复习页同款（.rev-ana / .rev-fold / .rev-fold-body[hidden]），每次翻到一题都从收起开始。
+/* 交卷后的解析默认展开；仍可手动收起。
+   结构与复习页同款（.rev-ana / .rev-fold / .rev-fold-body[hidden]）。
    ⚠ 折叠体只包解析，不包自评按钮与笔记，键盘 1/2/3/4 的记忆强度自评不受影响。 */
 function anaFoldHtml(c) {
   const open = !!state.reportAnaOpen;
@@ -4535,8 +4535,8 @@ function analysisPage(rows, filter, pos, ctx) {
   const list = rows.map((r, i) => ({ r, i })).filter(x => filter === 'all' || !x.r.right);
   if (!list.length) return back();
   pos = Math.max(0, Math.min(list.length - 1, pos));
-  // 每进入（含翻到下一题）都从「解析收起」开始：先看选项与所选，再决定是否展开解析
-  state.reportAnaOpen = false;
+  // 解析默认展开；用户手动收起仅对当前题生效，翻题后重新展开
+  state.reportAnaOpen = true;
   const { r, i } = list[pos], c = r.full;
   const verdict = ctx.review
     ? (r.right ? `<span class="tag review">✓ 当时自评：记得 · 正确答案 ${esc(c.answer)}</span>`
@@ -4643,7 +4643,7 @@ function renderReportAnalysis(filter, pos, sessionOverride, archiveCtx) {
 }
 
 /* 今日回溯：点某一组 → 直接用「交卷后解析」那套界面看这组的每一题 */
-async function rvGroupAnalysis(gid, filter, pos, day) {
+async function rvGroupAnalysis(gid, filter, pos, day, directAnalysis = false) {
   let d;
   const dayArg = day ? '&day=' + encodeURIComponent(day) : '';
   try { d = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(gid) + dayArg); }
@@ -4674,7 +4674,7 @@ async function rvGroupAnalysis(gid, filter, pos, day) {
     examMeta: { title: gp.title || '模拟考试', mode: gp.scope ? 'paper' : 'mixed' },
     report,
   };
-  if (gp.mode === 'exam') {
+  if (gp.mode === 'exam' && !directAnalysis) {
     const archivedCtx = {
       backHref: archiveCtx.backHref,
       backLabel: '学习记录',
@@ -5737,7 +5737,7 @@ async function viewToday() {
         rvGroupAnalysis(g.gid, b.dataset.filter, 0, d.date);
       });
       body.querySelectorAll('tr.rv-row').forEach((tr, i) => {
-        tr.onclick = () => rvGroupAnalysis(g.gid, 'all', i, d.date);
+        tr.onclick = () => rvGroupAnalysis(g.gid, 'all', i, d.date, g.mode === 'exam');
       });
       const rvRedo = body.querySelector('.rv-redo');
       if (rvRedo) rvRedo.onclick = async (ev) => {
