@@ -1907,8 +1907,9 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：题库新增《2026下半年省考第三十五季/第三十六季/第三十七季行测模考大赛（通用卷）》三套整卷共 380 题（125+125+130），覆盖政治理论、常识判断、言语理解与表达、数量关系、判断推理、资料分析六大模块；\n"
-                     "新增：三套试卷已进入模拟考试的完整试卷列表，可直接开考整卷模考；本次仅完成拆题入库，答案与解析暂未配置。\n"
+APP_RELEASE_NOTES = ("新增：暂无标准答案的模考作答会单独标为「待核对」，答案补齐后可重新核分并查看报告；\n"
+                     "优化：模考报告与今日回溯区分「已核对」和「待核对」题，避免无答案题拉低正确率；粉笔解析中的提示文字更醒目；\n"
+                     "修复：交卷解析中的选项标记恢复为原来的「你选 / 你的选择」显示。\n"
                      "刷新页面即可生效。")
 
 
@@ -2594,6 +2595,7 @@ def clean_card(row, reveal=False, uid=DEFAULT_UID):
                 "answer": row["fb_answer"] or "", "analysis": row["fb_analysis"] or "",
                 "rate": row["fb_rate"] or "", "wrong": row["fb_wrong"] or "",
                 "mine": row["fb_mine"] or "",
+                "changed": bool(row["fb_changed"]) if "fb_changed" in row.keys() else False,
             } if ("fb_analysis" in row.keys() and (row["fb_analysis"] or row["fb_rate"])) else None),
         })
         eqid = row["qid"]
@@ -3338,6 +3340,7 @@ class Handler(BaseHTTPRequestHandler):
             # 今日回溯：组 / 逐题作答状态
             "/api/practice/start": self.api_practice_start,
             "/api/practice/mark": self.api_practice_mark,
+            "/api/practice/regrade": self.api_practice_regrade,
             "/api/practice/end": self.api_practice_end,
             "/api/practice/abort": self.api_practice_abort,
             "/api/practice/swap": self.api_practice_swap,
@@ -4542,7 +4545,20 @@ class Handler(BaseHTTPRequestHandler):
             uid = need_uid(g("token"))
             rows = q_all("""SELECT id,title,total,correct,score,duration,ts,IFNULL(gid,'') gid
                               FROM exam_history WHERE user_id=? ORDER BY id DESC LIMIT 30""", (uid,))
-            return self._send(200, {"rows": rows})
+            pending = q_all("""SELECT gp.gid,gp.title,gp.started,gp.size,
+                                     SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND TRIM(IFNULL(it.choice,''))<>'' THEN 1 ELSE 0 END) answered,
+                                     SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND TRIM(IFNULL(q.answer,'')) GLOB '[A-Fa-f]' THEN 1 ELSE 0 END) answer_n,
+                                     SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND TRIM(IFNULL(it.choice,''))<>'' AND it.graded_at IS NULL THEN 1 ELSE 0 END) pending_n,
+                                     SUM(CASE WHEN IFNULL(it.dropped,0)=0 THEN 1 ELSE 0 END) live_n
+                                FROM practice_groups gp JOIN practice_items it ON it.gid=gp.gid
+                                JOIN qdb.questions q ON q.qid=it.qid
+                               WHERE gp.uid=? AND gp.mode='exam' AND gp.answer_mode='deferred'
+                                 AND gp.state='done'
+                               GROUP BY gp.gid
+                              HAVING answered>0 AND answer_n=live_n AND pending_n>0
+                                 AND NOT EXISTS (SELECT 1 FROM exam_history eh WHERE eh.user_id=gp.uid AND eh.gid=gp.gid)
+                               ORDER BY gp.ended DESC LIMIT 30""", (uid,))
+            return self._send(200, {"rows": rows, "pending_regrade": pending})
 
         if path == "/api/exam/config":
             # 模拟考试只有两种模式，卷别与模块配额由服务端给，前端不再自己猜题量
@@ -4922,6 +4938,10 @@ class Handler(BaseHTTPRequestHandler):
         if not gp:
             return self._send(404, {"error": "没有这组练习记录"})
         items = p.get("items") or []
+        group = q_one("SELECT mode, IFNULL(answer_mode,'') answer_mode FROM practice_groups WHERE gid=? AND uid=?",
+                      (gid, uid))
+        deferred = bool(group and group["mode"] == "exam" and group["answer_mode"] == "deferred")
+        finish = bool(p.get("finish"))
         ts = now()
         with _LOCK:
             for it in items[:400]:
@@ -4934,16 +4954,21 @@ class Handler(BaseHTTPRequestHandler):
                 ans = (row["answer"] or "").strip()
                 choice = (it.get("choice") or "").strip()[:8]
                 timeout = 1 if it.get("timeout") else 0
-                if choice:
+                if deferred and (not finish or not re.fullmatch(r"[A-F]", ans, re.I)):
+                    # 交卷前始终只保存选择；交卷时答案未补齐的题继续保持待核对，
+                    # 已有标准答案的题才按选择判分。补答案后由 /api/practice/regrade 复核。
+                    correct = 0
+                    graded = None
+                elif choice:
                     correct = 1 if choice.upper() == ans.upper() else 0
+                    graded = ts
                 else:                       # 复习自评 / 超时：没有选项，用前端给的判定
                     correct = 1 if it.get("correct") else 0
+                    graded = None if it.get("skip") else ts
                 ms = max(0, min(6 * 3600 * 1000, _int(it.get("ms"), 0)))
                 pos = _int(it.get("pos"), 0)
-                # skip=1 表示「这题没作答」：只留一行「本组有它、当时空着」的痕迹，
-                # 不写判分时间 → 不计入今日完成题数/正确率，也不参与「做过」的判断；
+                # skip=1 或缺标准答案时只留作答痕迹，不写判分时间；
                 # 冲突更新时用 COALESCE 保住先前已判分的时间，别把答过的题改回未答。
-                graded = None if it.get("skip") else ts
                 answered_at = ts if choice else ""
                 db().execute("""INSERT INTO practice_items(gid,uid,qid,pos,choice,answer,correct,timeout,ms,graded_at,answered_at)
                                 VALUES(?,?,?,?,?,?,?,?,?,?,?)
@@ -4956,12 +4981,68 @@ class Handler(BaseHTTPRequestHandler):
                                                    THEN excluded.answered_at ELSE practice_items.answered_at END,
                                   pos=CASE WHEN excluded.pos>0 THEN excluded.pos ELSE practice_items.pos END""",
                              (gid, uid, qid, pos, choice, ans, correct, timeout, ms, graded, answered_at))
-            if p.get("finish"):
+            if finish:
                 db().execute("""UPDATE practice_groups SET state='done', ended=?, total_ms=?
                                 WHERE gid=? AND uid=?""",
                              (ts, max(0, _int(p.get("total_ms"), 0)), gid, uid))
             db().commit()
         return self._send(200, {"ok": True})
+
+    def api_practice_regrade(self, p):
+        """对本人已交卷的先答后对模考组，用当前题库答案补核并归档成绩。"""
+        uid = need_uid(p.get("token"))
+        gid = (p.get("gid") or "").strip()[:40]
+        gp = q_one("SELECT * FROM practice_groups WHERE gid=? AND uid=?", (gid, uid))
+        if not gp or gp.get("mode") != "exam" or gp.get("answer_mode") != "deferred":
+            return self._send(404, {"error": "没有可核分的模考记录"})
+        if (gp.get("state") or "open") != "done":
+            return self._send(409, {"error": "请先交卷，再补核答案"})
+        meta = {}
+        try:
+            meta = q_one("SELECT id FROM qdb.papers WHERE id=?", (gp.get("title") or "",)) or {}
+        except Exception:
+            pass
+        if not meta:
+            return self._send(409, {"error": "仅支持完整整卷的补核分"})
+        items = q_all("""SELECT it.qid,it.choice,it.dropped,q.answer
+                        FROM practice_items it JOIN qdb.questions q ON q.qid=it.qid
+                        WHERE it.gid=? AND it.uid=? ORDER BY it.pos""", (gid, uid))
+        paper_items = q_all("SELECT qid FROM qdb.paper_items WHERE paper_id=? ORDER BY pos", (meta["id"],))
+        if not paper_items or [str(x["qid"]) for x in paper_items] != [str(x["qid"]) for x in items]:
+            return self._send(409, {"error": "模考题目与整卷清单不一致，停止补核分"})
+        if any(int(it.get("dropped") or 0) for it in items):
+            return self._send(409, {"error": "整卷中存在已丢弃题目，不能归档为完整模考成绩"})
+        live = [it for it in items if not int(it.get("dropped") or 0)]
+        valid = [it for it in live if re.fullmatch(r"[A-F]", str(it.get("answer") or "").strip(), re.I)]
+        if not live or len(valid) != len(live):
+            return self._send(200, {"ok": True, "ready": False, "gradable": len(valid), "total": len(live)})
+        ts = now()
+        correct = 0
+        with _LOCK:
+            for it in live:
+                answer = str(it.get("answer") or "").strip().upper()
+                choice = str(it.get("choice") or "").strip().upper()
+                right = bool(choice and choice == answer)
+                correct += int(right)
+                db().execute("""UPDATE practice_items SET answer=?,correct=?,
+                                  graded_at=CASE WHEN TRIM(IFNULL(choice,''))<>'' THEN COALESCE(graded_at,?)
+                                                 ELSE graded_at END
+                                WHERE gid=? AND uid=? AND qid=?""",
+                             (answer, int(right), ts, gid, uid, it["qid"]))
+            total = len(live)
+            score = round(correct / total * 100, 1) if total else 0
+            existing = q_one("SELECT id FROM exam_history WHERE user_id=? AND gid=? ORDER BY id DESC LIMIT 1", (uid, gid))
+            if existing:
+                db().execute("UPDATE exam_history SET total=?,correct=?,score=?,duration=?,ts=? WHERE id=?",
+                             (total, correct, score, max(0, int(gp.get("total_ms") or 0) // 1000), ts, existing["id"]))
+            else:
+                db().execute("""INSERT INTO exam_history(title,total,correct,score,duration,ts,user_id,gid)
+                                VALUES(?,?,?,?,?,?,?,?)""",
+                             (gp.get("title") or "模拟考试", total, correct, score,
+                              max(0, int(gp.get("total_ms") or 0) // 1000), ts, uid, gid))
+            db().commit()
+        return self._send(200, {"ok": True, "ready": True, "total": total,
+                                "correct": correct, "score": score})
 
     def api_practice_end(self, p):
         """结束本组：记下结束时间与总用时（中途离开的组保持 open，回溯里显示「进行中」）。"""
@@ -6582,7 +6663,7 @@ class Handler(BaseHTTPRequestHandler):
             gp = q_one("SELECT * FROM practice_groups WHERE gid=? AND uid=?", (gid, uid))
             if not gp:
                 return None
-            items = q_all("""SELECT it.qid, it.pos, it.choice, IFNULL(it.answer, s.answer) answer,
+            items = q_all("""SELECT it.qid, it.pos, it.choice, COALESCE(NULLIF(it.answer,''), s.answer) answer,
                                     IFNULL(it.correct,0) correct, IFNULL(it.timeout,0) timeout,
                                     IFNULL(it.ms,0) ms, it.graded_at, IFNULL(it.answered_at,'') answered_at,
                                     IFNULL(it.dropped,0) dropped,
@@ -6592,7 +6673,7 @@ class Handler(BaseHTTPRequestHandler):
             if not items:
                 # 兜底：分组功能刚上线时个别行没写 uid，按 gid 再取一次。
                 # 安全前提仍是 practice_groups.gid 是主键（组已按 uid 校验过）。
-                items = q_all("""SELECT it.qid, it.pos, it.choice, IFNULL(it.answer, s.answer) answer,
+                items = q_all("""SELECT it.qid, it.pos, it.choice, COALESCE(NULLIF(it.answer,''), s.answer) answer,
                                         IFNULL(it.correct,0) correct, IFNULL(it.timeout,0) timeout,
                                         IFNULL(it.ms,0) ms, it.graded_at, IFNULL(it.answered_at,'') answered_at,
                                         IFNULL(it.dropped,0) dropped,
@@ -6612,6 +6693,14 @@ class Handler(BaseHTTPRequestHandler):
                 x["note"] = notes.get(x["qid"]) or ""
         exam_row = q_one("SELECT id,score,total,correct FROM exam_history WHERE user_id=? AND gid=? ORDER BY id DESC LIMIT 1",
                          (uid, gid))
+        live = [x for x in items if not int(x.get("dropped") or 0)]
+        answer_ready = bool(live) and all(re.fullmatch(r"[A-F]", str(x.get("answer") or "").strip(), re.I)
+                                          for x in live)
+        pending_regrade = any(str(x.get("choice") or "").strip() and not x.get("graded_at") for x in live)
+        has_choices = any(str(x.get("choice") or "").strip() for x in live)
+        gp["answer_ready"] = answer_ready
+        gp["pending_regrade"] = pending_regrade
+        gp["has_choices"] = has_choices
         gp["exam_id"] = exam_row["id"] if exam_row else None
         gp["exam_score"] = exam_row["score"] if exam_row else None
         gp["exam_total"] = exam_row["total"] if exam_row else None
@@ -6641,10 +6730,13 @@ class Handler(BaseHTTPRequestHandler):
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 THEN 1 ELSE 0 END) n,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND it.graded_at IS NOT NULL
                                                 THEN 1 ELSE 0 END) answered,
-                                       SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND IFNULL(it.correct,0)=1
-                                                THEN 1 ELSE 0 END) right_n,
+                                       SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND it.graded_at IS NOT NULL
+                                                 AND IFNULL(it.correct,0)=1 THEN 1 ELSE 0 END) right_n,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND it.graded_at IS NOT NULL
                                                  AND IFNULL(it.correct,0)=0 THEN 1 ELSE 0 END) wrong_n,
+                                       SUM(CASE WHEN IFNULL(it.dropped,0)=0 AND gp.mode='exam'
+                                                 AND TRIM(IFNULL(it.choice,''))<>'' AND it.graded_at IS NULL
+                                                 THEN 1 ELSE 0 END) pending_n,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 THEN IFNULL(it.timeout,0) ELSE 0 END) timeout_n,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=0 THEN IFNULL(it.ms,0) ELSE 0 END) spent_ms,
                                        SUM(CASE WHEN IFNULL(it.dropped,0)=1 THEN 1 ELSE 0 END) dropped_n
@@ -6680,6 +6772,14 @@ class Handler(BaseHTTPRequestHandler):
             r["answered"] = int(r["answered"] or 0)
             r["right_n"] = int(r["right_n"] or 0)
             r["wrong_n"] = int(r["wrong_n"] or 0)
+            r["pending_n"] = int(r.get("pending_n") or 0)
+            live_answers = q_all("""SELECT COALESCE(NULLIF(it.answer,''),q.answer) answer
+                                     FROM practice_items it LEFT JOIN qdb.questions q ON q.qid=it.qid
+                                    WHERE it.gid=? AND it.uid=? AND IFNULL(it.dropped,0)=0""",
+                                 (r["gid"], uid))
+            r["answer_ready"] = bool(live_answers) and r["pending_n"] > 0 and r["answered"] > 0 and all(
+                re.fullmatch(r"[A-F]", str(it.get("answer") or "").strip(), re.I)
+                for it in live_answers)
             r["timeout_n"] = int(r["timeout_n"] or 0)
             r["spent_ms"] = int(r["spent_ms"] or 0)
             r["total_ms"] = int(r["total_ms"] or 0)
@@ -6719,6 +6819,7 @@ class Handler(BaseHTTPRequestHandler):
             "groups": len(groups),
             "questions": sum(x["n"] for x in groups),
             "answered": sum(x["answered"] for x in groups),
+            "pending": sum(x.get("pending_n", 0) for x in groups),
             "right": sum(x["right_n"] for x in groups),
             "wrong": sum(x["wrong_n"] for x in groups),
             "timeout": sum(x["timeout_n"] for x in groups),

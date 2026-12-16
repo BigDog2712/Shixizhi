@@ -446,6 +446,7 @@ html[data-theme="dark"] img{background:oklch(28% 0.010 80)}
 .reveal .sec.fenbi .fb-meta{margin-left:10px;font-family:var(--font-sans);font-size:12px;
   font-weight:400;letter-spacing:0;color:var(--ink-3)}
 .reveal .sec.fenbi .fb-text{white-space:pre-wrap;line-height:1.7;color:var(--ink-2)}
+.reveal .sec.fenbi .fb-note{margin:0 0 var(--s2);color:var(--warn);font-size:12.5px;line-height:1.6}
 
 /* ===== AI解析区块（ai_json 结构化表格）===== */
 .reveal .sec.ai{border-left-color:var(--brand)}

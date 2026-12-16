@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261216i';
+const APP_VER = 'shixizhi-1.0.0-preview.20261216j';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -141,20 +141,6 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&
 function optBody(o) {
   const raw = String(o.html || esc(o.label || '') || '').trim();
   return raw === String(o.key || '') ? '' : raw;
-}
-/* 选项右下角的「我选的」标记：只标用户真正点过的那一项，正确答案另有自己的徽标。
-   全站统一这一种写法（复习 / 练习 / 交卷后解析），不再出现「已选 / 你选 / 你的选择」三种说法。
-   · chosen 为空（没作答）或这一项不是用户所选 → 返回空串
-   · 用户选的正好是正确答案 → 一个徽标同时说清两件事：「正确答案 · 我选的 X」
-   · class 只有 ok（选对）/ bad（选错）两档，暗色模式沿用既有的 .opt-picked.ok / .bad 规则 */
-function pickBadge(o, chosen, ansKey) {
-  if (!o || !chosen) return '';
-  const key = String(o.key || '');
-  if (!key) return '';
-  if (String(chosen).toUpperCase() !== key.toUpperCase()) return '';
-  const isAns = String(ansKey || '').toUpperCase() === key.toUpperCase();
-  const label = isAns ? `正确答案 · 我选的 ${esc(key)}` : `我选的 ${esc(key)}`;
-  return `<span class="opt-picked ${isAns ? 'ok' : 'bad'}">${label}</span>`;
 }
 /* 视图容器：所有 viewXxx 都往这里写。外层 #app 只负责宽度与内边距，
    代看时的只读条 / 实时卡（#coach-shell）挂在它上面，因此不会被视图重绘冲掉。 */
@@ -2975,22 +2961,18 @@ function renderOptions() {
       <p class="sub rev-pick-tip">按 1 / 2 / 3 / 4 选 A / B / C / D · 作答后再按 1 / 2 / 3 / 4 选掌握程度，选完自动下一题</p>`;
     box.querySelectorAll('.opt').forEach(el => bindPick(el, () => revPick(el.dataset.key)));
   } else if (!answerable && S.phase === 'answer') {
-    // 复习：正确项直接点亮；点过的那一项在右下角标「我选的 X」，一眼看出当时选的是哪个
-    const ansKey = (S.full && S.full.answer) || '';
+    // 复习：正确项直接点亮；点过选项的，把选错的那一项也标红，一眼看出错在哪
     box.innerHTML = `<div class="opts">` + opts.map(o => {
       let cls = 'opt';
       if (o.is_answer) cls += ' ans-key' + (S.chosen === o.key ? ' correct' : '');
       else if (S.chosen === o.key) cls += ' wrong';
-      // 一项只出一个徽标：所选正好是正确答案时由 pickBadge 一并说清，不再并排两条
-      const badge = pickBadge(o, S.chosen, ansKey)
-        || (o.is_answer ? '<span class="ans-badge" style="color:var(--ok);font-weight:800">✔ 正确</span>' : '');
       return `<div class="${cls}">
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${badge}
+        ${o.is_answer ? '<span class="ans-badge" style="color:var(--ok);font-weight:800">✔ 正确</span>'
+          : (S.chosen === o.key ? '<span style="color:var(--bad);font-weight:800">✗ 你选</span>' : '')}
       </div>`;
     }).join('') + `</div>`;
   } else {
-    const ansKey = (S.phase === 'answer' && S.full && S.full.answer) || '';
     box.innerHTML = `<div class="opts">` + opts.map(o => {
       let cls = 'opt';
       if (S.phase === 'answer') {
@@ -2999,14 +2981,9 @@ function renderOptions() {
         if (S.chosen === o.key && o.is_answer) cls += ' correct';
       }
       const clickable = (answerable && S.phase === 'question');
-      // 揭晓后：所选那一项一律带文字标记（不能只靠边框颜色），正确项另有「✔ 正确」
-      const badge = S.phase === 'answer'
-        ? (pickBadge(o, S.chosen, ansKey)
-          || (o.is_answer ? '<span class="opt-picked ok">✔ 正确</span>' : ''))
-        : '';
       return `<div class="${cls}" ${clickable ? `data-key="${o.key}"` : ''}>
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${badge}
+        ${S.phase === 'answer' && o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔ 正确</span>' : ''}
       </div>`;
     }).join('') + `</div>`;
     if (answerable && S.phase === 'question') {
@@ -3372,13 +3349,14 @@ async function deferredSubmit(force) {
   } catch (e) { S.submitted = false; return fatal('判分失败，请检查网络后重试：' + e); }
   const results = S.queue.map(c => {
     const f = S.fulls[c.id], chosen = S.answers[c.id] || '';
-    const right = !!(chosen && chosen === f.answer);
+    const gradable = /^[A-F]$/i.test(String(f.answer || '').trim());
+    const right = !!(gradable && chosen && chosen.toUpperCase() === String(f.answer).trim().toUpperCase());
     return {
-      card: c, full: f, chosen, right, ms: S.spent[c.id] || 0,
-      // 没选任何选项的题＝没打过：不算做过、不进复习，也不写进错题本（grade 只对已答的题生效）
+      card: c, full: f, chosen, right, gradable, ms: S.spent[c.id] || 0,
+      // 无标准答案的题保留作答，但不当成答错，也不写入记忆曲线。
       answered: !!chosen,
-      grade: right ? 4 : 1,          // 默认强度：答对=一般，答错=忘记
-      rated: false,
+      grade: gradable ? (right ? 4 : 1) : 0,
+      rated: !gradable,
     };
   });
   // 先答后对也有记忆曲线了：交卷时不写死分数，复盘页用 1/2/3/4 自评记忆强度后写入复习计划；
@@ -3387,15 +3365,21 @@ async function deferredSubmit(force) {
   // skip=1 的题只留「这一组有它、当时没答」的痕迹，不写判分时间，不计入今日题数与正确率。
   await markPractice(S, results.map((r, i) => ({
     qid: r.card.qid, choice: r.chosen || '', correct: r.right ? 1 : 0,
-    skip: r.chosen ? 0 : 1,
+    skip: !r.chosen || !r.gradable ? 1 : 0,
     timeout: (S.timeouts && S.timeouts[r.card.id]) ? 1 : 0,
     ms: r.ms || 0, pos: i + 1,
   })), { finish: 1, total_ms: Math.round(allElapsed(S) || 0) });
-  S.tally = { done: results.length, right: results.filter(r => r.right).length, wrong: results.filter(r => !r.right).length };
+  const scoredRows = results.filter(r => r.gradable && r.chosen);
+  S.tally = {
+    done: scoredRows.length,
+    right: scoredRows.filter(r => r.right).length,
+    wrong: scoredRows.filter(r => !r.right).length,
+  };
   S.report = { results, gradeFail: 0, submittedAt: new Date(), totalMs: allElapsed(S) };
-  // 模拟考试：再补一条模考历史（只记成绩，判分与复习计划已由报告页的自评负责，
-  // 这里不能重复写入记忆曲线）。放在后台发，失败不影响报告展示。
-  if (S.mode === 'exam') {
+  // 标准答案未齐的整卷只保存作答流水；不生成错误的 0 分模考历史。
+  const gradableN = results.filter(r => r.gradable).length;
+  if (S.mode === 'exam' && gradableN === results.length) {
+    // 完整标准答案齐备时才让服务端写入模考历史；交卷接口仍保留原始作答快照。
     POST('/api/exam/submit', {
       record_only: 1, gid: S.gid || '',
       title: (S.examMeta && S.examMeta.title) || (S.cfg && S.cfg.title) || '模拟考试',
@@ -3441,6 +3425,8 @@ function flushReportGrades(useBeacon) {
   if (!R || !R.results) return;
   R.results.forEach(r => {
     if (r.rated) return;
+    // 标准答案尚缺的题保留作答，等答案补齐后再核分与安排复习。
+    if (r.gradable === false) { r.rated = true; return; }
     // 未作答的题不写复习计划：跳过就是「这题我没打过」，不能按默认档位塞进记忆曲线。
     if (!r.chosen) { r.rated = true; return; }
     r.rated = true;
@@ -4420,17 +4406,19 @@ function renderReport(sessionOverride, archiveCtx) {
   stopClock();
   const S = sessionOverride || state.session; if (!S || !S.report) return;
   const R = S.report, rs = R.results, total = rs.length;
-  const right = rs.filter(r => r.right).length;
+  const gradedRows = rs.filter(r => r.gradable !== false);
+  const ungraded = rs.filter(r => r.gradable === false).length;
+  const right = gradedRows.filter(r => r.chosen && r.right).length;
   const unanswered = rs.filter(r => !r.chosen).length;
-  const wrong = total - right - unanswered;
-  const acc = total ? Math.round(right / total * 100) : 0;
+  const wrong = gradedRows.filter(r => r.chosen && !r.right).length;
+  const acc = gradedRows.length ? Math.round(right / gradedRows.length * 100) : 0;
   const spentMs = rs.reduce((a, r) => a + r.ms, 0) || R.totalMs;
   // 按模块分组统计
   const byMod = {};
   rs.forEach(r => {
     const k = r.card.module || '其他';
     const m = byMod[k] || (byMod[k] = { n: 0, right: 0, ms: 0 });
-    m.n++; if (r.right) m.right++; m.ms += r.ms;
+    m.n++; if (r.gradable && r.chosen && r.right) m.right++; m.ms += r.ms;
   });
   const cfg = S.cfg || {};
   const isExam = S.mode === 'exam';
@@ -4447,8 +4435,8 @@ function renderReport(sessionOverride, archiveCtx) {
       <h1 style="margin:0">${isExam ? '模考报告' : '练习报告'}</h1><span></span>
     </div>
     <section class="card rp-hero">
-      <span class="rp-acc ${acc >= 80 ? 'good' : acc >= 60 ? 'mid' : 'low'}">${isExam ? `参考正确率 ${acc}%` : `正确率 ${acc}%`}</span>
-      ${gaugeSvg(right, total)}
+      <span class="rp-acc ${gradedRows.length ? (acc >= 80 ? 'good' : acc >= 60 ? 'mid' : 'low') : 'mid'}">${gradedRows.length ? (isExam ? `参考正确率 ${acc}%` : `正确率 ${acc}%`) : '答案待补充'}</span>
+      ${gaugeSvg(right, gradedRows.length)}
       <dl class="rp-meta">
         <div><dt>${isExam ? '试卷' : '练习类型'}</dt><dd>${isExam
           ? `${esc((S.examMeta && S.examMeta.title) || '模拟考试')}（${esc(scope)}）`
@@ -4459,29 +4447,29 @@ function renderReport(sessionOverride, archiveCtx) {
     <section class="card">
       <h2 class="rp-h">考试情况</h2>
       ${isExam ? '<p class="sub" style="margin:0 0 10px">本报告显示答题正确率；行测官方未公开统一的逐题赋分换算规则，因此不生成或改写标准分。</p>' : ''}
+      ${ungraded ? `<p class="rp-warn">${ungraded} 题暂无标准答案，已保存你的作答；这些题不计对错和复习计划。补充答案后即可重新核分。</p>` : ''}
       <div class="rp-stats">
         <div><span>一共</span><b class="c-brand">${total}<small>题</small></b></div>
         <div><span>答对</span><b class="c-ok">${right}<small>题</small></b></div>
         <div><span>答错</span><b class="c-bad">${wrong}<small>题</small></b></div>
-        <div><span>未答</span><b class="c-muted">${unanswered}<small>题</small></b></div>
+        <div><span>${ungraded ? '待核对' : '未答'}</span><b class="c-muted">${ungraded}${ungraded ? '<small>题</small>' : `<small>${unanswered} 题</small>`}</b></div>
         <div><span>总用时</span><b class="c-brand">${fmtDur(spentMs)}</b></div>
       </div>
       ${Object.entries(byMod).map(([k, m]) => `
         <div class="rp-mod"><b>${esc(k)}</b>
-          <span class="sub" style="margin:0">共 ${m.n} 题，答对 ${m.right} 题，正确率 ${Math.round(m.right / m.n * 100)}%，用时 ${fmtDur(m.ms)}</span>
-          <div class="pbar"><i style="width:${m.right / m.n * 100}%;background:var(--ok)"></i></div>
+          <span class="sub" style="margin:0">共 ${m.n} 题 · 已核对 ${rs.filter(r => r.gradable !== false && (r.card.module || '其他') === k).length} 题 · 用时 ${fmtDur(m.ms)}</span>
         </div>`).join('')}
       ${R.gradeFail ? `<p class="rp-warn">⚠ 有 ${R.gradeFail} 题的作答记录未能写入复习计划（网络异常），报告本身不受影响。</p>` : ''}
     </section>
     <section class="card">
       <div class="rp-card-head"><h2 class="rp-h" style="margin:0">答题卡</h2>
-        <span class="rp-legend"><i class="lg-none"></i>未答 <i class="lg-ok"></i>答对 <i class="lg-bad"></i>答错</span></div>
-      <div class="rp-dots">${rs.map((r, i) => `<button type="button" class="rp-dot-wrap" data-i="${i}" title="第 ${i + 1} 题${r.chosen ? ' · 我选 ' + esc(r.chosen) : ' · 未答'}"><span class="rp-dot ${!r.chosen ? 'none' : r.right ? 'ok' : 'bad'}">${i + 1}</span><small>${r.chosen ? esc(r.chosen) : '—'}</small></button>`).join('')}</div>
-      <p class="sub" style="margin:10px 0 0">点击题号可直接查看该题解析；解析页按 <b>1 / 2 / 3 / 4</b> 自评记忆强度（忘记 / 困难 / 一般 / 熟悉），系统据此安排复习</p>
+        <span class="rp-legend"><i class="lg-none"></i>未答 <i class="lg-ok"></i>答对 <i class="lg-bad"></i>答错 ${ungraded ? ' · 灰色为待核对' : ''}</span></div>
+      <div class="rp-dots">${rs.map((r, i) => `<button type="button" class="rp-dot-wrap" data-i="${i}" title="第 ${i + 1} 题${r.chosen ? ' · 我选 ' + esc(r.chosen) : ' · 未答'}"><span class="rp-dot ${!r.chosen ? 'none' : r.gradable === false ? 'none' : r.right ? 'ok' : 'bad'}">${i + 1}</span><small>${r.chosen ? esc(r.chosen) : '—'}</small></button>`).join('')}</div>
+      <p class="sub" style="margin:10px 0 0">点击题号可查看题目；有标准答案时可自评记忆强度，答案待补题目暂不进入复习计划。</p>
     </section>
     <div class="rp-actions">
       <button class="btn ghost big" id="rp-all">全部解析</button>
-      <button class="btn ok big" id="rp-wrong" ${right === total ? 'disabled title="本次全部答对"' : ''}>错题解析${right === total ? '' : `（${total - right}）`}</button>
+      <button class="btn ok big" id="rp-wrong" ${wrong === 0 ? 'disabled title="暂无已核对错题"' : ''}>错题解析${wrong ? `（${wrong}）` : ''}</button>
     </div>
     <div class="row" style="justify-content:center;margin-top:12px">
       <a class="btn ghost sm" href="${practiceHref}">再练一组</a>
@@ -4532,19 +4520,21 @@ function toggleReportAna(force) {
 function analysisPage(rows, filter, pos, ctx) {
   ctx = ctx || {};
   const back = ctx.back || (() => renderReport(ctx.session, ctx.archiveCtx));
-  const list = rows.map((r, i) => ({ r, i })).filter(x => filter === 'all' || !x.r.right);
+  const list = rows.map((r, i) => ({ r, i })).filter(x => filter === 'all' || (x.r.gradable !== false && !x.r.right));
   if (!list.length) return back();
   pos = Math.max(0, Math.min(list.length - 1, pos));
   // 解析默认展开；用户手动收起仅对当前题生效，翻题后重新展开
   state.reportAnaOpen = true;
   const { r, i } = list[pos], c = r.full;
-  const verdict = ctx.review
-    ? (r.right ? `<span class="tag review">✓ 当时自评：记得 · 正确答案 ${esc(c.answer)}</span>`
-      : `<span class="tag wrong-tag">✗ 当时自评：遗忘 · 正确答案 ${esc(c.answer)}</span>`)
-    : r.timeout ? `<span class="tag wrong-tag">⏱ 超时${r.chosen ? ` · 你选 ${esc(r.chosen)}` : ''} · 正确答案 ${esc(c.answer)}</span>`
-      : !r.chosen ? `<span class="tag learning">未作答 · 正确答案 ${esc(c.answer)}</span>`
-        : r.right ? `<span class="tag review">✓ 答对 · 正确答案 ${esc(c.answer)}</span>`
-          : `<span class="tag wrong-tag">✗ 你选 ${esc(r.chosen)} · 正确答案 ${esc(c.answer)}</span>`;
+  const verdict = r.gradable === false
+    ? `<span class="tag learning">待核对${r.chosen ? ` · 你选 ${esc(r.chosen)}` : ' · 未作答'}</span>`
+    : ctx.review
+      ? (r.right ? `<span class="tag review">✓ 当时自评：记得 · 正确答案 ${esc(c.answer)}</span>`
+        : `<span class="tag wrong-tag">✗ 当时自评：遗忘 · 正确答案 ${esc(c.answer)}</span>`)
+      : r.timeout ? `<span class="tag wrong-tag">⏱ 超时${r.chosen ? ` · 你选 ${esc(r.chosen)}` : ''} · 正确答案 ${esc(c.answer)}</span>`
+        : !r.chosen ? `<span class="tag learning">未作答 · 正确答案 ${esc(c.answer)}</span>`
+          : r.right ? `<span class="tag review">✓ 答对 · 正确答案 ${esc(c.answer)}</span>`
+            : `<span class="tag wrong-tag">✗ 你选 ${esc(r.chosen)} · 正确答案 ${esc(c.answer)}</span>`;
   app.innerHTML = `
   <div class="report">
     <div class="rp-top">
@@ -4552,7 +4542,7 @@ function analysisPage(rows, filter, pos, ctx) {
       <b>${filter === 'all' ? '全部解析' : '错题解析'} · ${pos + 1} / ${list.length}</b>
       <span class="sub" style="margin:0">原第 ${i + 1} 题</span>
     </div>
-    <div class="rp-dots compact">${list.map((x, k) => `<button type="button" class="rp-dot ${x.r.timeout ? 'bad' : !x.r.chosen ? 'none' : x.r.right ? 'ok' : 'bad'} ${k === pos ? 'cur' : ''}" data-k="${k}">${x.i + 1}</button>`).join('')}</div>
+    <div class="rp-dots compact">${list.map((x, k) => `<button type="button" class="rp-dot ${x.r.gradable === false || !x.r.chosen ? 'none' : x.r.right ? 'ok' : 'bad'} ${k === pos ? 'cur' : ''}" data-k="${k}">${x.i + 1}</button>`).join('')}</div>
     <article class="card">
       <div class="qhead">
         <span class="tag">${esc(c.module)}/${esc(c.category)}</span>
@@ -4562,20 +4552,20 @@ function analysisPage(rows, filter, pos, ctx) {
       </div>
       ${c.material ? `<details class="material-wrap"><summary style="cursor:pointer;color:var(--brand);margin-bottom:8px">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
       <div class="stem">${c.stem || '<i>（题干为图片，见下方选项）</i>'}</div>
-      <div class="opts">${c.options.map(o => {
-        // 选项与所选一律按大写比，避免大小写差异让边框与徽标说法不一致
-        const isPicked = !!r.chosen && String(o.key || '').toUpperCase() === String(r.chosen).toUpperCase();
-        return `<div class="opt ${o.is_answer ? 'show-ans' : ''} ${isPicked && o.is_answer ? 'correct' : ''} ${isPicked && !o.is_answer ? 'wrong' : ''}">
+      <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''} ${r.chosen === o.key && o.is_answer ? 'correct' : ''} ${r.chosen === o.key && !o.is_answer ? 'wrong' : ''}">
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${pickBadge(o, r.chosen, c.answer) || (o.is_answer ? '<span class="opt-picked ok">正确答案</span>' : '')}
-      </div>`;
-      }).join('')}</div>
+        ${o.is_answer ? '<span class="opt-picked ok">正确答案</span>' : (r.chosen === o.key ? '<span class="opt-picked bad">你的选择</span>' : '')}
+      </div>`).join('')}</div>
       <div class="qtools" style="margin-top:14px">
         <button class="qtool ${c.fav ? 'on' : ''}" id="ra-fav">${c.fav ? '★ 已收藏' : '☆ 收藏'}</button>
         <a class="qtool" href="#/detail?id=${c.id}">🔍 完整标注</a>
         <button class="qtool ra-push" data-qn="${c.id}" data-qid="${esc(c.qid || '')}">📤 推题</button>
       </div>
-      ${ctx.grade === false ? '' : (!r.chosen && ctx.history !== true
+      ${ctx.grade === false ? '' : (r.gradable === false
+        ? `<div class="rp-grade" id="ra-grade">
+        <span>记忆强度</span>
+        <span class="g-tip">答案待补充，暂不计入复习计划；补充答案后可重新核分</span>
+      </div>` : !r.chosen && ctx.history !== true
         ? `<div class="rp-grade" id="ra-grade">
         <span>记忆强度</span>
         <span class="g-tip">这题没作答，不计入复习计划；想练它就回到练习里重新抽一次</span>
@@ -4648,19 +4638,33 @@ async function rvGroupAnalysis(gid, filter, pos, day, directAnalysis = false) {
   const dayArg = day ? '&day=' + encodeURIComponent(day) : '';
   try { d = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(gid) + dayArg); }
   catch (e) { alert('加载失败：' + (e.message || e)); return; }
-  const gp = d.group || {}, items = (d.items || []).filter(it => !it.dropped);
-  const rows = items.map(it => ({
-    chosen: String(it.choice || '').toUpperCase(),
-    right: !!it.correct,
-    timeout: !!it.timeout,
-    ms: it.ms || 0,
-    rated: true,
-    full: it.card || {},
-  }));
+  let gp = d.group || {}, items = (d.items || []).filter(it => !it.dropped);
+  if (gp.mode === 'exam' && gp.state === 'done' && gp.answer_ready && gp.pending_regrade) {
+    try {
+      await POST('/api/practice/regrade', { gid });
+      d = await API('/api/practice/group?full=1&gid=' + encodeURIComponent(gid) + dayArg);
+      gp = d.group || gp;
+      items = (d.items || []).filter(it => !it.dropped);
+    } catch (e) { alert('答案已补齐，但重新核分失败：' + (e.message || e)); }
+  }
+  const rows = items.map(it => {
+    const answer = String((it.card && it.card.answer) || it.answer || '').trim();
+    const gradable = /^[A-F]$/i.test(answer);
+    const chosen = String(it.choice || '').toUpperCase();
+    return {
+      chosen,
+      right: gradable && !!chosen && chosen === answer.toUpperCase(),
+      gradable,
+      timeout: !!it.timeout,
+      ms: it.ms || 0,
+      rated: true,
+      full: it.card || {},
+    };
+  });
   if (!rows.length) { alert('这组没有题目记录'); return; }
   const archiveCtx = { backHref: '#/today?' + buildQ({ date: day || '', from: 'learn' }), backLabel: '学习记录' };
   const reportRows = rows.map((r, i) => ({
-    card: r.full, full: r.full, chosen: r.chosen, right: r.right,
+    card: r.full, full: r.full, chosen: r.chosen, right: r.right, gradable: r.gradable,
     ms: r.ms, timeout: r.timeout, rated: true,
   }));
   const report = {
@@ -5500,14 +5504,24 @@ function beginExam(ch, sub) {
 async function loadExamHistory() {
   const box = document.getElementById('e-hist'); if (!box) return;
   const d = await API('/api/exam/history');
-  if (!d.rows.length) { box.innerHTML = '<div class="empty" style="padding:24px">还没有模考记录</div>'; return; }
-  box.innerHTML = `<table><thead><tr><th>时间</th><th>试卷</th><th>题量</th><th>正确</th><th>参考正确率</th><th>用时</th><th>报告</th><th></th></tr></thead><tbody>
+  const pending = d.pending_regrade || [];
+  if (!d.rows.length && !pending.length) { box.innerHTML = '<div class="empty" style="padding:24px">还没有模考记录</div>'; return; }
+  box.innerHTML = `${pending.length ? `<div class="rp-warn" style="margin-bottom:12px">${pending.map(r => `<p style="margin:0 0 8px">「${esc(r.title)}」答案已补齐，可重新核分。<button type="button" class="btn ok sm ex-regrade" data-gid="${esc(r.gid)}">核分并查看报告</button></p>`).join('')}</div>` : ''}${d.rows.length ? `<table><thead><tr><th>时间</th><th>试卷</th><th>题量</th><th>正确</th><th>参考正确率</th><th>用时</th><th>报告</th><th></th></tr></thead><tbody>
     ${d.rows.map(r => `<tr><td>${esc((r.ts || '').replace('T', ' ').slice(0, 16))}</td><td>${esc(r.title)}</td>
       <td>${r.total}</td><td style="color:var(--ok)">${r.correct}</td>
       <td>${r.total ? (Math.round((r.correct || 0) / r.total * 1000) / 10) : 0}%</td>
       <td>${Math.floor((r.duration || 0) / 60)}分${(r.duration || 0) % 60}秒</td>
       <td>${r.gid ? `<button type="button" class="btn ghost sm ex-report" data-gid="${esc(r.gid)}">查看</button>` : '<span class="sub">无逐题记录</span>'}</td>
-      <td>${VIEWAS ? '' : `<button type="button" class="rv-del ex-del" data-id="${r.id}" title="删除这场考试的作答记录（这些题不再留在复习里）">删除</button>`}</td></tr>`).join('')}</tbody></table>`;
+      <td>${VIEWAS ? '' : `<button type="button" class="rv-del ex-del" data-id="${r.id}" title="删除这场考试的作答记录（这些题不再留在复习里）">删除</button>`}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  box.querySelectorAll('.ex-regrade').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const d2 = await POST('/api/practice/regrade', { gid: b.dataset.gid });
+      if (!d2.ready) { alert(`仍有 ${d2.total - d2.gradable} 题未补齐答案`); b.disabled = false; return; }
+      await loadExamHistory();
+      rvGroupAnalysis(b.dataset.gid, 'all', 0);
+    } catch (e) { b.disabled = false; alert('核分失败：' + (e.message || e)); }
+  });
   box.querySelectorAll('.ex-report').forEach(b => b.onclick = () => rvGroupAnalysis(b.dataset.gid, 'all', 0));
   box.querySelectorAll('.ex-del').forEach(b => b.onclick = async () => {
     const id = +b.dataset.id;
@@ -5558,14 +5572,16 @@ function rvWhen(ts) {
 function rvResult(it, g) {
   const review = g.mode === 'review';
   if (it.dropped) return '<span class="rv-r none">已丢弃</span>';
+  if (g.mode === 'exam' && it.choice && !it.graded_at) return '<span class="rv-r none">待核对</span>';
   if (it.correct) return '<span class="rv-r ok">✓ 对</span>';
   if (it.timeout) return '<span class="rv-r bad">✗ 超时</span>';
   if (!review && !it.choice) return '<span class="rv-r none">未答</span>';
   return `<span class="rv-r bad">✗ ${review ? '遗忘' : '错'}</span>`;
 }
 function rvGroupCard(g) {
-  const n = g.n || 0, answered = g.answered || 0;
-  const pct = n ? Math.round(answered / n * 100) : 0;
+  const n = g.n || 0, answered = g.answered || 0, pending = g.pending_n || 0;
+  const progressAnswered = answered + pending;
+  const pct = n ? Math.round(progressAnswered / n * 100) : 0;
   const acc = answered ? Math.round((g.right_n || 0) / answered * 100) : 0;
   const done = g.state === 'done';
   const aborted = g.state === 'aborted';
@@ -5588,18 +5604,20 @@ function rvGroupCard(g) {
         </div>
         <div class="rv-g-meta">
           <span>${rvClock(g.started)}${done && g.ended ? ' – ' + rvClock(g.ended) : ''}</span>
-          <span>${answered < n ? `已答 ${answered}/${n} 题` : `${n} 题`}</span>
+          <span>${pending ? `已作答 ${progressAnswered}/${n} · 待核对 ${pending} 题` : answered < n ? `已答 ${answered}/${n} 题` : `${n} 题`}</span>
           <span title="逐题作答用时合计（与上方「答题用时」同一口径）">用时 ${durTight(g.spent_ms || g.total_ms)}</span>
           ${g.timeout_n ? `<span style="color:var(--warn)">超时 ${g.timeout_n}</span>` : ''}
           ${g.dropped_n ? `<span style="color:var(--ink-3)">丢弃 ${g.dropped_n}</span>` : ''}
           ${g.scope ? `<span>${esc(g.scope)}</span>` : ''}
           ${g.mode === 'exam' && g.exam_id ? `<span class="tag review">模考得分 ${esc(g.exam_score)} / ${esc(g.exam_total || n)}</span>` : ''}
+          ${g.mode === 'exam' && g.pending_n ? `<span class="tag learning">待核对 ${g.pending_n} 题</span>` : ''}
+          ${g.mode === 'exam' && !g.exam_id && g.answer_ready && g.has_choices ? '<span class="tag learning">答案已齐，打开报告时自动核分</span>' : ''}
         </div>
         <div class="pbar rv-pbar"><i style="width:${pct}%"></i></div>
       </div>
       <div class="rv-g-acc">
-        <b style="color:${!answered ? 'var(--ink-3)' : acc >= 80 ? 'var(--ok)' : acc >= 60 ? 'var(--brand)' : 'var(--bad)'}">${answered ? acc + '%' : '—'}</b>
-        <span>${g.right_n || 0}/${answered}</span>
+        <b style="color:${!answered ? 'var(--ink-3)' : acc >= 80 ? 'var(--ok)' : acc >= 60 ? 'var(--brand)' : 'var(--bad)'}">${answered ? acc + '%' : pending ? '待核对' : '—'}</b>
+        <span>${g.right_n || 0}/${answered}${pending ? ` + ${pending} 待核` : ''}</span>
       </div>
       ${canDel ? `<button type="button" class="rv-del" data-gid="${esc(g.gid)}" title="删除这组记录（删掉的题会回到未作答）"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9.5 7V5.5h5V7"/><path d="M6.5 7l.8 12.1a1.6 1.6 0 0 0 1.6 1.4h6.2a1.6 1.6 0 0 0 1.6-1.4L17.5 7"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>删除</button>` : ''}
       <span class="rv-caret" aria-hidden="true">▾</span>
@@ -5610,9 +5628,11 @@ function rvGroupCard(g) {
 function rvItemsHtml(g, items) {
   if (!items.length) return '<p class="sub" style="padding:14px">这组还没有作答记录。</p>';
   const review = g.mode === 'review';
-  const wrongN = items.filter(it => it.choice && !it.correct).length;
+  const wrongN = items.filter(it => it.choice && it.graded_at && !it.correct).length;
+  const pendingN = items.filter(it => it.choice && !it.graded_at && !it.dropped).length;
   return `<div class="rv-acts">
-      ${g.mode === 'exam' ? `<span class="tag review">模考成绩：参考正确率 ${g.exam_total ? Math.round((g.exam_correct || 0) / g.exam_total * 1000) / 10 : 0}% · ${g.exam_correct || 0}/${g.exam_total || items.length} 题</span>` : ''}
+      ${g.mode === 'exam' && g.exam_id ? `<span class="tag review">模考成绩：参考正确率 ${g.exam_total ? Math.round((g.exam_correct || 0) / g.exam_total * 1000) / 10 : 0}% · ${g.exam_correct || 0}/${g.exam_total || items.length} 题</span>` : ''}
+      ${g.mode === 'exam' && pendingN ? `<span class="tag learning">${pendingN} 题待核对，补齐答案后会重新核分</span>` : ''}
       <button type="button" class="btn ok sm rv-ana" data-filter="all">📖 ${g.mode === 'exam' ? '查看模考报告' : '看这组解析'}</button>
       ${wrongN ? `<button type="button" class="btn ghost sm rv-ana" data-filter="wrong">错题解析（${wrongN}）</button>` : ''}
       <button type="button" class="btn ghost sm rv-redo" data-gid="${esc(g.gid)}">↻ 重做这组（${items.length} 题）</button>
@@ -5651,6 +5671,7 @@ async function viewToday() {
   if (pending !== app.firstElementChild) return;
   const sum = d.summary || {}, groups = d.groups || [];
   const acc = sum.answered ? Math.round((sum.right || 0) / sum.answered * 100) : 0;
+  const pendingTotal = sum.pending || 0;
   const days = [0, 1, 2, 3, 4, 5, 6].map(rvDay);
   if (!days.includes(d.date)) days.push(d.date);
   const isToday = d.date === rvDay(0);
@@ -5660,10 +5681,11 @@ async function viewToday() {
   <div class="rv-days">${days.map(day => `<a class="rv-day ${day === d.date ? 'on' : ''}" href="#/today?${buildQ({ date: day, from: fromLearn ? 'learn' : '' })}">${rvDayLabel(day)}</a>`).join('')}</div>
   <div class="grid g4 rv-sum">
     <div class="card kpi brand"><div class="n">${sum.groups || 0}</div><div class="l">练习组数</div></div>
-    <div class="card kpi" title="今日完成（已作答判分）的题数，和总览面板的「今日已练习」同一口径；同一道题在不同组各做一次算两题"><div class="n">${sum.answered || 0}</div><div class="l">完成题数</div></div>
+    <div class="card kpi" title="完成题数只统计已核对答案的题；待核对题另行显示"><div class="n">${sum.answered || 0}</div><div class="l">已核对题数</div></div>
     <div class="card kpi ok"><div class="n">${acc}%</div><div class="l">正确率 (${sum.right || 0}/${sum.answered || 0})</div></div>
     <div class="card kpi warn" title="逐题作答用时合计；看解析的时间不算在内，见下面一行"><div class="n">${durTight(sum.ms || 0)}</div><div class="l">答题用时</div></div>
   </div>
+  ${pendingTotal ? `<p class="rp-warn" style="margin-top:10px">另有 ${pendingTotal} 道已作答题暂无标准答案，暂不计入正确率和完成题数。</p>` : ''}
   <p class="sub" style="margin:8px 0 0">学习时长合计 <b>${durTight(sum.study_ms || 0)}</b>（含看解析 ${durTight(sum.study_analysis_ms || 0)}）。</p>
   ${(sum.questions || 0) > (sum.answered || 0)
       ? `<p class="sub" style="margin:10px 0 0">本页 ${sum.questions} 个题位中 <b>${sum.answered}</b> 题已完成，剩下 ${sum.questions - sum.answered} 题没作答（含中途退出、没交卷的组），在下面的组里能看到是哪几道。</p>` : ''}
