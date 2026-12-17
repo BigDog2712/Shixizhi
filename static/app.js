@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261216m';
+const APP_VER = 'shixizhi-1.0.0-preview.20261217a';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -4412,6 +4412,7 @@ function gaugeSvg(right, total) {
 }
 function renderReport(sessionOverride, archiveCtx) {
   stopClock();
+  state.raDotsOpen = false;   // 回到报告后题号条恢复为单行滑动
   const S = sessionOverride || state.session; if (!S || !S.report) return;
   const R = S.report, rs = R.results, total = rs.length;
   const gradedRows = rs.filter(r => r.gradable !== false);
@@ -4543,6 +4544,9 @@ function analysisPage(rows, filter, pos, ctx) {
         : !r.chosen ? `<span class="tag learning">未作答 · 正确答案 ${esc(c.answer)}</span>`
           : r.right ? `<span class="tag review">✓ 答对 · 正确答案 ${esc(c.answer)}</span>`
             : `<span class="tag wrong-tag">✗ 你选 ${esc(r.chosen)} · 正确答案 ${esc(c.answer)}</span>`;
+  // 题号条：默认单行横向滑动（当前题居中），题多时可点「展开」看整页矩阵
+  const canExpand = list.length > 12;
+  const dotsOpen = canExpand && !!state.raDotsOpen;
   app.innerHTML = `
   <div class="report">
     <div class="rp-top">
@@ -4550,7 +4554,10 @@ function analysisPage(rows, filter, pos, ctx) {
       <b>${filter === 'all' ? '全部解析' : '错题解析'} · ${pos + 1} / ${list.length}</b>
       <span class="sub" style="margin:0">原第 ${i + 1} 题</span>
     </div>
-    <div class="rp-dots compact">${list.map((x, k) => `<button type="button" class="rp-dot ${x.r.gradable === false || !x.r.chosen ? 'none' : x.r.right ? 'ok' : 'bad'} ${k === pos ? 'cur' : ''}" data-k="${k}">${x.i + 1}</button>`).join('')}</div>
+    <div class="ra-nav ${dotsOpen ? 'expanded' : ''}" id="ra-nav">
+      <div class="rp-dots compact" id="ra-dots" aria-label="题号导航">${list.map((x, k) => `<button type="button" class="rp-dot ${x.r.gradable === false || !x.r.chosen ? 'none' : x.r.right ? 'ok' : 'bad'} ${k === pos ? 'cur' : ''}" data-k="${k}">${x.i + 1}</button>`).join('')}</div>
+      ${canExpand ? `<button type="button" class="ra-dots-toggle" id="ra-dots-toggle" aria-expanded="${dotsOpen ? 'true' : 'false'}">${dotsOpen ? '收起' : '展开'}</button>` : ''}
+    </div>
     <article class="card">
       <div class="qhead">
         <span class="tag">${esc(c.module)}/${esc(c.category)}</span>
@@ -4592,6 +4599,34 @@ function analysisPage(rows, filter, pos, ctx) {
     </div>
   </div>`;
   window.scrollTo(0, 0);
+  const dots = document.getElementById('ra-dots');
+  const nav = document.getElementById('ra-nav');
+  // 把当前题滚到可视区中间（只改容器 scrollLeft，不动整页位置）
+  const placeCur = () => {
+    if (!dots || !nav || nav.classList.contains('expanded')) return;
+    if (dots.scrollWidth <= dots.clientWidth + 1) return;
+    const cur = dots.querySelector('.rp-dot.cur');
+    if (!cur) return;
+    const left = cur.getBoundingClientRect().left - dots.getBoundingClientRect().left + dots.scrollLeft;
+    dots.scrollLeft = Math.max(0, left - (dots.clientWidth - cur.offsetWidth) / 2);
+  };
+  placeCur();
+  if (dots) dots.addEventListener('wheel', e => {
+    if (dots.scrollWidth <= dots.clientWidth + 1 || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    const d = e.deltaY, max = dots.scrollWidth - dots.clientWidth;
+    if ((d < 0 && dots.scrollLeft <= 0) || (d > 0 && dots.scrollLeft >= max - 1)) return; // 到头了就把滚动还给页面
+    e.preventDefault();
+    dots.scrollLeft += d;
+  }, { passive: false });
+  const dToggle = document.getElementById('ra-dots-toggle');
+  if (dToggle) dToggle.onclick = () => {
+    const open = !(canExpand && state.raDotsOpen);
+    state.raDotsOpen = open;
+    nav.classList.toggle('expanded', open);
+    dToggle.textContent = open ? '收起' : '展开';
+    dToggle.setAttribute('aria-expanded', String(open));
+    if (!open) placeCur();
+  };
   const go = k => analysisPage(rows, filter, k, ctx);
   document.getElementById('ra-back').onclick = back;
   const anaToggle = document.getElementById('ra-ana-toggle');

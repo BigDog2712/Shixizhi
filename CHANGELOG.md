@@ -5,6 +5,22 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)：`主版本.次版本.修订号`。
 本文件记录每个版本的**用户可感知变化**、**问题根因**与**升级注意事项**。
 
+## re1.2.0 — 2026-12-17
+
+### 追加（构建号 shixizhi-1.0.0-preview.20261217a）：模考解析题号条改为单行滑动
+
+#### 更新说明（应用内公告原文）
+
+```
+优化：模考看解析时，上方的题号区改为单行滑动，当前题自动居中，题目再多也不占满屏幕；点「展开」仍可查看全部题号。
+刷新页面即可生效。
+```
+
+- **版本号**：上一构建为 `shixizhi-1.0.0-preview.20261216m`，本次顺延为 **`shixizhi-1.0.0-preview.20261217a`**。`static/index.html` 的 `kg-app-ver` 与 3 处 `?v=`、`static/app.js` 的 `APP_VER`、`tests/test_qbank_material_fix.py` 的版本断言同步；`APP_RELEASE_NOTES` 换成本段公告。
+- **根因**：解析页（`analysisPage`）的题号区 `.rp-dots.compact` 沿用 `flex-wrap: wrap` 的网格排布，130 题的整卷模考在手机竖屏上要占 13 行、近半屏；看解析需要向下滑很久才露出题目。
+- **改动**：`app.js` 给题号区套一层 `.ra-nav` 容器，默认 `flex-wrap:nowrap + overflow-x:auto` 单行横向滑动，隐藏滚动条；渲染后把当前题的题号滚到可视区中间（只改容器 `scrollLeft`，不改变整页位置）；列表超过 12 题时右侧出现「展开 / 收起」按钮，可切回整页矩阵总览；桌面端鼠标滚轮在题号条上转为横向滚动（滑到两端后把滚动还给页面）。展开状态记在 `state.raDotsOpen`，回到报告页自动恢复单行。`style.css` 新增 `.ra-nav / .ra-dots-toggle` 规则及窄屏高度对齐。报告页「答题卡」的 `.rp-dots`（非 compact）不受影响，仍为换行网格。
+- **验证**：`node --check static/app.js`、`git diff --check` 通过；用 Chromium 无头截图对比 390×844 竖屏下 130 题解析页改动前后的首屏，确认题号区只剩一行、当前题居中、题目卡片首屏可见。
+
 ## re1.2.0 — 2026-12-16
 
 ### 追加（构建号 shixizhi-1.0.0-preview.20261216m）：第三十七季模考粉笔解析补全

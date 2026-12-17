@@ -1907,7 +1907,7 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：2026 下半年省考第三十七季行测模考大赛（通用卷）已补充粉笔官方解析与全站正确率；\n"
+APP_RELEASE_NOTES = ("优化：模考看解析时，上方的题号区改为单行滑动，当前题自动居中，题目再多也不占满屏幕；点「展开」仍可查看全部题号。\n"
                      "刷新页面即可生效。")
 
 

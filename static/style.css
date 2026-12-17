@@ -991,6 +991,17 @@ html[data-theme="dark"] .announce-badge{background:color-mix(in oklch,var(--bran
 .lg-none{background:var(--paper-2)} .lg-ok{background:var(--ok)} .lg-bad{background:var(--bad)}
 .rp-dots{display:flex;flex-wrap:wrap;gap:7px}
 .rp-dots.compact{margin:var(--s3) 0 0}
+/* 解析页题号条：默认单行横向滑动，避免上百个题号占满整屏；点「展开」可看整页矩阵 */
+.ra-nav{display:flex;align-items:center;gap:8px;margin:var(--s3) 0 0}
+.ra-nav .rp-dots.compact{margin:0;flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;
+  padding:4px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.ra-nav .rp-dots.compact::-webkit-scrollbar{display:none}
+.ra-nav .rp-dots.compact .rp-dot{flex:0 0 auto}
+.ra-nav.expanded .rp-dots.compact{flex-wrap:wrap;overflow:visible}
+.ra-dots-toggle{flex:0 0 auto;height:34px;padding:0 11px;border-radius:9px;border:1px solid var(--rule);
+  background:var(--surface);color:var(--ink-2);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;
+  transition:.14s var(--ease)}
+.ra-dots-toggle:hover{border-color:var(--brand);color:var(--brand)}
 .rp-dot{width:34px;height:34px;border-radius:9px;border:1px solid var(--rule);background:var(--surface);
   color:var(--ink-2);font-size:13px;font-weight:700;cursor:pointer;transition:.14s var(--ease)}
 .rp-dot:hover{border-color:var(--brand);color:var(--brand)}
@@ -1088,6 +1099,7 @@ html[data-theme="dark"] .mat-missing{background:oklch(27% 0.045 78);border-color
   .rp-legend{gap:6px;font-size:11px}
   .rp-dots{gap:6px}
   .rp-dot{width:32px;height:32px}
+  .ra-dots-toggle{height:32px;padding:0 9px}
   .rp-actions{display:grid;grid-template-columns:1fr}
   .rp-actions .btn{min-width:0;width:100%}
 }
