@@ -3306,3 +3306,95 @@ html[data-theme="dark"] .palette-preview {
   .bank-row {flex-wrap:wrap}
   .bank-row-actions {width:100%;justify-content:flex-start}
 }
+
+/* ===== 主页 · 各模块做题量趋势（折线） ===== */
+:root{
+  --viz-cat-1:oklch(65.4% .112 253);   /* 钢蓝 */
+  --viz-cat-2:oklch(63%   .128 70);    /* 赭橙 */
+  --viz-cat-3:oklch(58.6% .095 148);   /* 松绿 */
+  --viz-cat-4:oklch(53%   .105 312);   /* 藕紫 */
+  --viz-cat-5:oklch(47.5% .078 195);   /* 深青 */
+  --viz-cat-6:oklch(46.3% .132 28);    /* 陶朱 */
+  --viz-grid:var(--rule); --viz-grid-base:var(--rule-2);
+  --viz-axis:var(--ink-3); --viz-cross:var(--rule-2);
+}
+html[data-theme="dark"]{
+  --viz-cat-1:oklch(76.6% .112 253);
+  --viz-cat-2:oklch(80.5% .128 70);
+  --viz-cat-3:oklch(81.8% .095 148);
+  --viz-cat-4:oklch(70.1% .105 312);
+  --viz-cat-5:oklch(66.1% .078 195);
+  --viz-cat-6:oklch(71.5% .132 28);
+}
+
+.folio-trend{grid-column:1/-1}
+.viz-tools{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-left:auto;min-width:0}
+.viz-range{color:var(--ink-2);font-size:.76rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+/* 粒度切换：复用 .seg/.seg-btn，只加尺寸修饰符 .seg-sm（不改原规则，答题页不受影响） */
+.seg.seg-sm{margin-top:0;padding:2px;gap:2px}
+.seg-sm .seg-btn{display:inline-flex;align-items:center;justify-content:center;min-height:28px;min-width:50px;padding:4px 11px;font-size:.78rem}
+
+.viz-plot{position:relative;min-width:0;text-shadow:none;touch-action:pan-y}   /* 纸面卡的字影不进图 */
+.viz-canvas{min-width:0}
+.viz-svg{display:block;width:100%;height:auto;overflow:visible;text-shadow:none;-webkit-user-select:none;user-select:none}
+.viz-grid{stroke:var(--viz-grid);stroke-width:1;shape-rendering:crispEdges}
+.viz-grid.is-base{stroke:var(--viz-grid-base)}
+.viz-axis{fill:var(--viz-axis);font-family:var(--font-sans);font-size:11px;font-variant-numeric:tabular-nums;text-shadow:none}
+.viz-cross{stroke:var(--viz-cross);stroke-width:1;stroke-dasharray:3 3}
+.viz-line{fill:none;stroke:var(--c);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.viz-line.viz-dash{stroke-dasharray:5 3}   /* 第 7 个模块起：色循环 + 虚线（本版固定 6 个模块，不会出现） */
+.viz-dot{fill:var(--c);stroke:var(--surface);stroke-width:1.5}
+.viz-hit{fill:transparent}
+.viz-cat-1{--c:var(--viz-cat-1)} .viz-cat-2{--c:var(--viz-cat-2)} .viz-cat-3{--c:var(--viz-cat-3)}
+.viz-cat-4{--c:var(--viz-cat-4)} .viz-cat-5{--c:var(--viz-cat-5)} .viz-cat-6{--c:var(--viz-cat-6)}
+
+/* tooltip（字号按裁决 C 用 rem：默认 15px 根字号下与 12 / 11.5px 像素等价，随 App 字号放大） */
+.viz-tip{position:absolute;z-index:5;pointer-events:none;min-width:138px;max-width:calc(100% - 8px);padding:8px 10px;border:1px solid var(--rule-2);
+  border-radius:8px;background:var(--surface);box-shadow:var(--shadow-lift);color:var(--ink);font-size:.8rem;line-height:1.5;text-shadow:none}
+.viz-tip[hidden]{display:none}
+.viz-tip-h{color:var(--ink-2);font-size:.7667rem;margin-bottom:4px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.viz-tip-row{display:grid;grid-template-columns:6px minmax(0,1fr) auto;align-items:center;gap:6px;white-space:nowrap}
+.viz-tip-row i{width:6px;height:6px;border-radius:50%;background:var(--c)}
+.viz-tip-row span{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis}
+.viz-tip-row b{color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums;padding-inline-start:12px}
+.viz-tip-row.is-null b{color:var(--ink-3);font-weight:500}
+
+/* 图例（纯只读：不挂点击、不可聚焦；顺序 = 折线序 = tooltip 行序） */
+.viz-legend{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 18px;list-style:none;margin:10px 0 0;padding:0;text-shadow:none}
+.viz-legend li{display:flex;align-items:center;gap:7px;min-width:0;font-size:.78rem;color:var(--ink-2)}
+.viz-legend .viz-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.viz-legend strong{flex:none;margin-inline-start:2px;color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums;font-size:.78rem;white-space:nowrap}
+.viz-swatch{position:relative;flex:none;width:16px;height:2px;border-radius:2px;background:var(--c)}
+.viz-swatch::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;border-radius:50%;
+  background:var(--c);transform:translate(-50%,-50%);box-shadow:0 0 0 1.5px var(--surface)}
+.viz-swatch.viz-dash{background:repeating-linear-gradient(90deg,var(--c) 0 5px,transparent 5px 8px)}
+.viz-legend li.is-empty{opacity:.55}
+.viz-legend li.is-null{opacity:.55}
+.viz-legend li.is-null strong{color:var(--ink-3);font-weight:500}
+
+/* 三态：加载 / 空 / 错误（都保留标题行与卡片框架，避免页面跳动） */
+.viz-empty-wrap{position:relative;min-height:150px;display:grid;place-items:center}
+.viz-empty{color:var(--ink-2);font-size:.8rem;text-align:center}
+.viz-plot > .viz-empty{position:absolute;inset:0 0 26px;display:grid;place-items:center;pointer-events:none;text-align:center}
+.viz-empty.is-loading{color:var(--ink-3);font-size:.83rem}
+.viz-plot.is-error{min-height:150px}
+.viz-retry{display:inline-flex;align-items:center;min-height:30px;margin-left:8px;padding:4px 12px;border:1px solid var(--rule);
+  border-radius:var(--radius-sm);background:var(--surface);color:var(--ink);font:inherit;font-size:.78rem;font-weight:600;cursor:pointer}
+/* .folio-chart-message button 的 border/background 归零规则在 2224 行，这里用更高优先级还原重试按钮外观 */
+.folio-chart-message .viz-retry{border:1px solid var(--rule);background:var(--surface);cursor:pointer}
+.viz-retry:hover,.folio-chart-message .viz-retry:hover{border-color:var(--brand);color:var(--brand)}
+
+/* 体验补充：焦点环、占位留白与隐藏态；.dash.folio 给卡片内文字加了字影，图内小字与占位文字一律关掉字影 */
+.viz-plot:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:6px}
+.folio-trend :is(.viz-empty,.folio-chart-message,.viz-retry){text-shadow:none}
+.viz-legend.is-pending{min-height:48px}
+.viz-legend[hidden],.viz-empty[hidden],.seg.seg-sm[hidden]{display:none}
+
+@media (max-width:560px){
+  .viz-legend{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
+  .viz-legend.is-pending{min-height:74px}
+}
+@media (pointer:coarse){
+  .seg-sm .seg-btn{min-height:44px}      /* 触控（裁决 B）：分段与重试按钮加高到 44px，桌面视觉零变化 */
+  .viz-retry{min-height:44px}
+}

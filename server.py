@@ -1023,6 +1023,7 @@ VIEWAS_READ_ALLOW = frozenset({
     "/api/review/plan",
     "/api/search",
     "/api/stats",
+    "/api/stats/module-trend",
     "/api/streak",
     "/api/study-time/stat",
     "/api/weak",
@@ -1907,7 +1908,9 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("优化：模考看解析时，上方的题号区改为单行滑动，当前题自动居中，题目再多也不占满屏幕；点「展开」仍可查看全部题号。\n"
+APP_RELEASE_NOTES = ("新增：总览主页新增「各模块做题量趋势」折线图，一眼看出近 30 天判断推理、言语理解与表达、"
+                     "数量关系、资料分析、常识判断、政治理论六个模块每天做了多少题；可切换按 1 天 / 3 天 / 一周"
+                     "查看，鼠标悬停或用键盘方向键可读每一格的具体题数。\n"
                      "刷新页面即可生效。")
 
 
@@ -2711,6 +2714,10 @@ def build_where(module, category, kadian, exact_kadian=False):
 # 只有两种模式（国考 / 省考），只有一种作答方式（先答后对，前端强制）。
 # 混合出题的模块顺序与题量按真实行测卷的结构走，整卷则直接按年份调出一份真题。
 EXAM_MODULE_ORDER = ["政治理论", "常识判断", "言语理解与表达", "数量关系", "判断推理", "资料分析"]
+
+# 主页「各模块做题量趋势」的六个固定模块与配色绑定顺序（判断推理→1 钢蓝 … 政治理论→6 陶朱）。
+# 顺序是契约：不能改成题库 GROUP BY module ORDER BY n 的题量序，否则题量一变线的颜色身份就漂了。
+TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 
 EXAM_RULES = {
     "guokao": {
@@ -4292,6 +4299,47 @@ class Handler(BaseHTTPRequestHandler):
             # 与总览 / 今日回溯同一口径：一次判分算一题（旧记录退回 reviews）
             m = done_by_day(uid, since)
             return self._send(200, {"days": [{"d": d, "n": m[d]} for d in sorted(m)]})
+
+        if path == "/api/stats/module-trend":
+            # 总览「各模块做题量趋势」：近 N 天 × 六模块的每日判分题数（一次返回日粒度，前端本地分桶）。
+            # 口径与 done_by_day 的 practice_items 分支逐条一致：一次判分算一题、dropped=1 不计、
+            # exam 组必须选了选项、exam 归日优先 answered_at；不查 reviews（老记录无逐题模块，硬兜会错归模块）。
+            # 模块只认 qdb.questions.module 精确等于 TREND_MODULES 之一，未知/空模块计入 excluded（仅诊断）。
+            # 日期基准取 server.today()（本地日期），不用 SQLite 的 date('now')，避免两边差一天。
+            days = max(7, min(90, _int(g("days"), 30)))
+            uid = need_uid(g("token"))
+            end = datetime.date.fromisoformat(today())
+            dates = [(end - datetime.timedelta(days=days - 1 - i)).isoformat() for i in range(days)]
+            rows = q_all("""
+                SELECT module AS m, d, COUNT(*) AS n FROM (
+                    SELECT TRIM(IFNULL(q.module, '')) AS module,
+                           date(CASE WHEN gp.mode='exam'
+                                     THEN COALESCE(NULLIF(it.answered_at,''), it.graded_at)
+                                     ELSE it.graded_at END) AS d
+                      FROM practice_items it
+                      JOIN practice_groups gp ON gp.gid = it.gid
+                      LEFT JOIN qdb.questions q ON q.qid = it.qid
+                     WHERE gp.uid = ?
+                       AND it.graded_at IS NOT NULL
+                       AND IFNULL(it.dropped, 0) = 0
+                       AND (gp.mode <> 'exam' OR TRIM(IFNULL(it.choice,'')) <> '')
+                ) WHERE d BETWEEN ? AND ?
+                GROUP BY module, d
+            """, (uid, dates[0], dates[-1]))
+            idx = {d: i for i, d in enumerate(dates)}
+            rows_by = {m: [0] * days for m in TREND_MODULES}
+            excluded = 0
+            for r in rows:
+                m, d, n = r["m"], r["d"], int(r["n"] or 0)
+                if m in rows_by and d in idx:
+                    rows_by[m][idx[d]] += n
+                else:
+                    excluded += n
+            return self._send(200, {
+                "from": dates[0], "to": dates[-1], "dates": dates,
+                "modules": [{"m": m, "total": sum(rows_by[m]), "counts": rows_by[m]} for m in TREND_MODULES],
+                "excluded": excluded,
+            })
 
         if path == "/api/streak":
             uid = need_uid(g("token"))

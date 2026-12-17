@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261217a';
+const APP_VER = 'shixizhi-1.0.0-preview.20261217b';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -686,6 +686,10 @@ function dashboardLocalDay(offset = 0) {
 
 const DASH_HEAT_DAYS = 180;
 const DASH_HEAT_API = `/api/heatmap?days=${DASH_HEAT_DAYS}`;
+/* 各模块做题量趋势：窗口固定 30 天，接口一次取回日粒度，三档（1 天 / 3 天 / 一周）前端本地分桶，切档零请求。 */
+const TREND_API = '/api/stats/module-trend?days=30';
+const TREND_GRAN_KEY = 'kg_trend_gran';
+const TREND_GRAN_NAME = { 1: '1 天', 3: '3 天', 7: '一周' };
 
 function bindDashboardHeatmap(body, request) {
   const today = dashboardLocalDay();
@@ -766,6 +770,583 @@ function bindDashboardHeatmap(body, request) {
     select(buttons[buttons.length - 1]);
   }
   load(request);
+}
+
+/* ===== 各模块做题量趋势（总览整行折线卡） =====
+   视觉见视觉规范 §1–§6（线 2px 真折线、点/坐标轴几何、三态），行为见体验规范 §1–§5。
+   实现要点（改之前先看这条）：
+   - 数值与窗口只信响应：dates / modules[].counts 全来自 /api/stats/module-trend，前端不 new Date() 推算窗口；
+   - 三档同一 30 天窗口、切档零请求：trendBuckets() 从今天往回对齐（不足一桶的短桶放最旧端），末桶恒以今天收尾；
+   - 坐标 1:1：按 #viz-plot 实测宽度绘制（viewBox 宽高 = 实际像素），绝不用固定 viewBox 缩放，
+     否则 11px 刻度在手机上会被缩成 5px；
+   - DOM：`#viz-gran` 与 `.viz-tip` 常驻不重建，重绘只替换 `.viz-canvas` 的 innerHTML（避开「重绘后 tooltip 被冲掉」的坑）。 */
+
+function isoMD(iso) { return (+iso.slice(5, 7)) + '/' + (+iso.slice(8, 10)); }
+
+/* 分桶：桶 j = 0..M-1（由旧到新），从今天往回每 g 天一桶，最旧一桶可能不足 g 天。
+   N=30 → 1 天 30 桶 / 3 天 10 桶 / 一周 5 桶（最左 2 天 + 4 个满 7 天，短桶放最旧端，最近恒为完整一桶）。 */
+function trendBuckets(mods, dates, g) {
+  const N = dates.length, M = Math.ceil(N / g), out = [];
+  for (let j = 0; j < M; j++) {
+    const s = N - (M - j) * g;
+    const a = Math.max(0, s), b = Math.min(N - 1, s + g - 1);
+    const vals = mods.map(x => {
+      let sum = null;
+      for (let i = a; i <= b; i++) { const v = x.counts[i]; if (v == null) continue; sum = (sum || 0) + v; }
+      return sum;                               // 整桶全为未知 → null（防御分支：本接口不返回 null）
+    });
+    out.push({ a, b, days: b - a + 1, end: dates[b], label: isoMD(dates[b]), vals });
+  }
+  return out;
+}
+
+/* Y 轴刻度取整：候选 {1,2,2.5,5}×10^k 里取最小的整数且满足 step×4 ≥ max（Y 轴恒从 0 起、不出现小数）。 */
+function trendNiceStep(maxV) {
+  if (!(maxV > 0)) return 1;
+  const c = [];
+  for (let k = 0; k < 7; k++) for (const m of [1, 2, 2.5, 5]) {
+    const v = m * Math.pow(10, k);
+    if (v >= 1 && v === Math.round(v)) c.push(v);      // 2.5×10^0 = 2.5 被整数条件剔除
+  }
+  c.sort((a, b) => a - b);
+  return c.find(v => v * 4 >= maxV) || 1;
+}
+
+/* tooltip 标题：单桶写 M/D，聚合桶写区间 + 天数（end / days 都取自桶对象，不重算日期）。 */
+function trendTipTitle(bk, dates) {
+  return bk.days === 1
+    ? isoMD(dates[bk.a])
+    : isoMD(dates[bk.a]) + '–' + isoMD(dates[bk.b]) + ' · ' + bk.days + ' 天';
+}
+function trendSpokenDate(iso) { return (+iso.slice(5, 7)) + '月' + (+iso.slice(8, 10)) + '日'; }
+
+/* 档位记忆：kg_trend_gran ∈ {'1','3','7'}，读失败/非法值一律回退 1 天（同 kg_theme 等本地偏好的写法）。 */
+function trendReadGran() {
+  try { const v = +localStorage.getItem(TREND_GRAN_KEY); return v === 3 || v === 7 ? v : 1; } catch (e) { return 1; }
+}
+function trendSaveGran(g) { try { localStorage.setItem(TREND_GRAN_KEY, String(g)); } catch (e) { } }
+
+/* 响应校验：不合法一律走错误态，绝不渲染脏数据。 */
+function trendValid(d) {
+  return !!d && Array.isArray(d.dates) && d.dates.length > 0
+    && Array.isArray(d.modules) && d.modules.length > 0
+    && d.modules.every(x => x && typeof x.m === 'string' && Array.isArray(x.counts)
+      && x.counts.length === d.dates.length);
+}
+
+/* 归一化：counts 里的 null/非数字按「未知」处理（视觉规范 §3.1/§5.2 的断线 / — 照常生效）；
+   total 缺失时用 counts 求和兜底。模块顺序保持服务端顺序（= 配色绑定顺序）。 */
+function trendMods(data) {
+  return data.modules.map(x => {
+    const counts = x.counts.map(v => (v == null || v === '' || !isFinite(+v)) ? null : Math.max(0, Math.round(+v)));
+    const known = counts.filter(v => v != null);
+    const rawTotal = (x.total == null || x.total === '') ? NaN : +x.total;
+    const total = isFinite(rawTotal) ? Math.max(0, Math.round(rawTotal))
+      : (known.length ? known.reduce((a, b) => a + b, 0) : null);
+    return { m: x.m, total, counts };
+  });
+}
+
+/* 分类色绑定：按模块顺序取 --viz-cat-1..6，不按模块名硬编码、不按题量排名；第 7 位起循环并叠虚线。 */
+function trendCatClass(i) { return 'viz-cat-' + (i % 6 + 1) + (i >= 6 ? ' viz-dash' : ''); }
+
+/* tooltip 定位（纯函数，便于单测）：默认贴竖线右侧、top 恒 14px（不跟鼠标 y 抖）；
+   右侧放不下翻到左侧；left 夹在 [4, W − tw − 4]，top 夹在 [4, max(4, y1 − th)]，保证标题行永不被裁。 */
+function trendPlaceTip(geo, hi, tw, th) {
+  const cx = geo.X(hi);
+  let left = cx + 12;
+  if (left + tw > geo.W - 4) left = cx - 12 - tw;
+  left = Math.max(4, Math.min(left, Math.max(4, geo.W - tw - 4)));
+  const top = Math.max(4, Math.min(14, Math.max(4, geo.y1 - th)));
+  return { left, top };
+}
+
+/* 图例（纯只读）：顺序 = 折线绘制序 = tooltip 行序；值 = 服务端 total（三档不变）。
+   零活跃模块（total 0 且非整卡空态）→ .is-empty 但数值仍是 0；`—` 只留给防御性 null（.is-null）。 */
+function trendLegendHtml(mods, emptyAll) {
+  return mods.map((x, i) => {
+    const isNull = x.total == null;
+    const zero = !emptyAll && !isNull && !(x.total > 0);
+    const val = isNull ? '—' : (x.total || 0).toLocaleString('zh-CN');
+    return '<li' + (isNull ? ' class="is-null"' : zero ? ' class="is-empty"' : '') + '>'
+      + '<i class="viz-swatch ' + trendCatClass(i) + '"></i>'
+      + '<span class="viz-name" title="' + esc(x.m) + '">' + esc(x.m) + '</span>'
+      + '<strong>' + val + '</strong></li>';
+  }).join('');
+}
+
+/* tooltip 内容（与读屏播报同一份数据；aria-hidden 的纯视觉副本）。行序恒为模块序，永不按数值排序。 */
+function trendTipHtml(bk, mods, dates) {
+  const rows = mods.map((x, i) => {
+    const v = bk.vals[i];
+    return '<div class="viz-tip-row' + (v == null ? ' is-null' : '') + ' ' + trendCatClass(i) + '">'
+      + '<i></i><span>' + esc(x.m) + '</span><b>' + (v == null ? '—' : v.toLocaleString('zh-CN')) + '</b></div>';
+  }).join('');
+  return '<div class="viz-tip-h">' + trendTipTitle(bk, dates) + '</div>' + rows;
+}
+
+/* 读屏播报文案（#viz-trend-live）。空桶（全 0）单独一句，避免连读六个 0；null → 无数据。 */
+function trendLiveText(bk, mods, dates) {
+  const head = bk.days === 1
+    ? trendSpokenDate(dates[bk.a])
+    : trendSpokenDate(dates[bk.a]) + '至' + trendSpokenDate(dates[bk.b]) + '（' + bk.days + ' 天）';
+  if (bk.vals.every(v => v === 0)) return head + '：各模块均为 0 题。';
+  return head + '：' + mods.map((x, i) => x.m + ' ' + (bk.vals[i] == null ? '无数据' : bk.vals[i] + ' 题')).join('，') + '。';
+}
+
+/* svg[role=img] 的摘要（箭头读屏与图像模式的等价文本） */
+function trendSummary(mods, emptyAll) {
+  if (emptyAll) return '近 30 天还没有做题记录。';
+  const fmt = n => (n || 0).toLocaleString('zh-CN');
+  const total = mods.reduce((s, x) => s + (x.total || 0), 0);
+  return '近 30 天各模块做题量，共 ' + fmt(total) + ' 题。'
+    + mods.map(x => x.m + ' ' + fmt(x.total) + ' 题').join('，') + '。';
+}
+
+/* sr-only 数据表：固定为 1 天档全量明细（切档不重写），合计行 === 图例数值。 */
+function trendTableHtml(mods, dates) {
+  const head = '<tr><th scope="col">日期</th>' + mods.map(x => '<th scope="col">' + esc(x.m) + '</th>').join('') + '</tr>';
+  const body = dates.map((d, i) => '<tr><th scope="row">' + d + '</th>'
+    + mods.map(x => '<td>' + (x.counts[i] == null ? '无数据' : x.counts[i]) + '</td>').join('') + '</tr>').join('');
+  const foot = '<tr><th scope="row">合计</th>'
+    + mods.map(x => '<td>' + (x.total == null ? '—' : x.total) + '</td>').join('') + '</tr>';
+  return '<table><caption>近 30 天各模块每日做题量（单位：题）</caption>'
+    + '<thead>' + head + '</thead><tbody>' + body + '</tbody><tfoot>' + foot + '</tfoot></table>';
+}
+
+/* 加载态：只画空坐标系（5 条水平网格线，无 Y 数字、无曲线）。 */
+function trendFrameSvg(W) {
+  const H = W < 620 ? 176 : 220, PL = 34, PR = 12, PT = 14, PB = 26;
+  const x0 = PL, x1 = W - PR, y0 = PT, y1 = H - PB;
+  let s = '<svg class="viz-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" aria-hidden="true">';
+  for (let t = 0; t <= 4; t++) {
+    const y = (y1 - (t / 4) * (y1 - y0)).toFixed(1);
+    s += '<line class="viz-grid' + (t === 0 ? ' is-base' : '') + '" x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y + '"/>';
+  }
+  return s + '</svg>';
+}
+
+/* 折线图：坐标单位 = CSS px，1:1 绘制（W 由 #viz-plot 实测宽度取整），不做固定 viewBox 缩放。
+   返回 { svg, geo, empty }；geo 供命中/竖线/tooltip 定位用，空态时 geo 为 null。
+   Y 轴恒从 0 起、刻度取整；线宽 2px 真折线（不做样条）；null 断线；0 题贴基线；整条全 0/全 null 不画线。 */
+function trendDrawSvg(rows, mods, o) {
+  o = o || {};
+  const W = Math.round(o.W || 0);
+  if (!(W > 0)) return null;             // 还没量到宽度就不画（避免画出一张 0 宽的图）
+  const narrow = W < 620;
+  const H = o.H || (narrow ? 176 : 220);
+  const PT = 14, PB = 26, PR = 12;
+  const N = rows.length;
+  const fmt = n => n.toLocaleString('zh-CN');
+  let maxV = 0;
+  rows.forEach(r => r.vals.forEach(v => { if (v != null && v > maxV) maxV = v; }));
+  const step = trendNiceStep(maxV), yMax = step * 4;
+  const PL = Math.max(30, Math.min(48, 12 + fmt(yMax).length * 6.6));
+  const x0 = PL, x1 = W - PR, y0 = PT, y1 = H - PB;
+  const Y = v => y1 - (v / yMax) * (y1 - y0);
+  const pitch = N > 1 ? (x1 - x0) / (N - 1) : 0;
+  const X = i => N > 1 ? x0 + i * pitch : (x0 + x1) / 2;
+  const hi = o.hi == null ? null : o.hi;
+  const head = '<svg class="viz-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H
+    + '" role="img" aria-label="' + esc(o.summary || '近 30 天各模块做题量趋势') + '">';
+  if (maxV === 0) {
+    // 空态：只画 y=0 基线与一条 0 刻度（不画整幅空网格，免得像坏图）
+    const y = Y(0).toFixed(1);
+    return {
+      empty: true, geo: null,
+      svg: head + '<line class="viz-grid is-base" x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y + '"/>'
+        + '<text class="viz-axis" x="' + (PL - 6) + '" y="' + (+y + 3.6).toFixed(1) + '" text-anchor="end">0</text></svg>',
+    };
+  }
+  let s = head;
+  for (let t = 0; t <= 4; t++) {
+    const v = step * t, y = Y(v).toFixed(1);
+    s += '<line class="viz-grid' + (t === 0 ? ' is-base' : '') + '" x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y + '"/>';
+    s += '<text class="viz-axis" x="' + (PL - 6) + '" y="' + (+y + 3.6).toFixed(1) + '" text-anchor="end">' + fmt(v) + '</text>';
+  }
+  // 折线 + 圆点：按模块顺序依次绘制（交叠靠 surface 描边圆点与悬停高亮分辨，不做 dodge 偏移）
+  const dotAll = N <= 12;
+  const paths = [], dots = [];
+  mods.forEach((mod, si) => {
+    const vals = rows.map(r => r.vals[si]);
+    const cls = trendCatClass(si);
+    if (vals.every(v => v == null)) return;                    // 整条线全为 null：不画线
+    if (mod.total != null && !(mod.total > 0)) return;         // 零活跃模块：不画线、不出点（图例已淡化）
+    let d = '', prev = -2, drawn = 0;
+    vals.forEach((v, i) => {
+      if (v == null) return;
+      d += (drawn === 0 || prev !== i - 1 ? 'M' : 'L') + X(i).toFixed(1) + ',' + Y(v).toFixed(1) + ' ';
+      prev = i; drawn++;
+    });
+    if (drawn > 1) paths.push('<path class="viz-line ' + cls + '" d="' + d.trim() + '"/>');   // 单点只画点不画线段
+    const lastIdx = vals.reduce((acc, v, i) => v == null ? acc : i, -1);
+    vals.forEach((v, i) => {
+      if (v == null) return;
+      const isLast = i === lastIdx;
+      if (!dotAll && !isLast) return;                          // 桶数 > 12（1 天档）只标最后一个非空节点
+      if (v === 0 && !isLast) return;                          // 0 值非末点不画点（线贴基线已表达）
+      const rad = hi === i ? 3.4 : isLast ? 3.2 : 2.4;         // 命中桶内所有系列点升到 3.4
+      dots.push('<circle class="viz-dot ' + cls + '" cx="' + X(i).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="' + rad + '"/>');
+    });
+  });
+  s += paths.join('');
+  if (hi != null && hi >= 0 && hi < N) {
+    const cx = X(hi).toFixed(1);
+    s += '<line class="viz-cross" x1="' + cx + '" y1="' + y0 + '" x2="' + cx + '" y2="' + y1 + '"/>';
+  }
+  s += dots.join('');
+  // X 标签：宽档 5 个（0、¼、½、¾、末）、窄档 3 个（首、中、末）；永不旋转，多天桶显示桶末日期
+  const want = narrow ? 3 : 5;
+  let idxs;
+  if (N <= want) idxs = rows.map((_, i) => i);
+  else if (want === 3) idxs = [0, Math.floor((N - 1) / 2), N - 1];
+  else idxs = [0, Math.round((N - 1) / 4), Math.round((N - 1) / 2), Math.round((N - 1) * 3 / 4), N - 1];
+  const seen = {};
+  idxs.forEach(i => {
+    if (seen[i]) return;
+    seen[i] = 1;
+    const anchor = N > 1 ? (i === 0 ? 'start' : i === N - 1 ? 'end' : 'middle') : 'middle';
+    s += '<text class="viz-axis" x="' + X(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '">' + rows[i].label + '</text>';
+  });
+  // 整块透明命中层：按桶取最近索引（不是瞄 2px 的点）
+  s += '<rect class="viz-hit" x="' + x0 + '" y="' + y0 + '" width="' + (x1 - x0) + '" height="' + (y1 - y0) + '"/></svg>';
+  return { empty: false, svg: s, geo: { W, H, narrow, x0, x1, y0, y1, pitch, X, Y, hi } };
+}
+
+/* 趋势卡控制器：读档位 → 加载态 → 等请求 → 校验 → 有数据 / 空 / 错误三态 → 绑定鼠标、触控、键盘、ResizeObserver。
+   单一状态对象 S；任何一次 hi 变化都同步三件事：重绘（竖线 + 点位放大）、tooltip 内容与定位、live 播报。 */
+function bindTrendCard(root, request) {
+  if (!root) return;
+  const plot = root.querySelector('#viz-plot');
+  const canvas = plot ? plot.querySelector('.viz-canvas') : null;
+  const emptyEl = plot ? plot.querySelector('.viz-empty') : null;
+  const tip = plot ? plot.querySelector('.viz-tip') : null;
+  const legend = root.querySelector('.viz-legend');
+  const granBox = root.querySelector('#viz-gran');
+  const live = root.querySelector('#viz-trend-live');
+  const tableBox = root.querySelector('#viz-trend-table');
+  if (!plot || !canvas || !tip || !legend || !granBox) return;
+  const granBtns = [...granBox.querySelectorAll('.seg-btn')];
+
+  const S = {
+    state: 'loading', gran: trendReadGran(), data: null, mods: null, buckets: [],
+    hi: null, src: '', pinned: false, geo: null, width: 0, lastSpoken: '',
+  };
+  let drag = false, granTimer = 0, focusAfterRetry = false;
+
+  /* 播报：同一句不重复念（lastSpoken 去重）；force 用于状态切换的固定文案。 */
+  function speak(text, force) {
+    if (!live || !text) return;
+    if (!force && text === S.lastSpoken) return;
+    S.lastSpoken = text;
+    live.textContent = text;
+  }
+
+  function paintGran() {
+    granBtns.forEach(b => {
+      const on = +b.dataset.gran === S.gran;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  /* 只有「有数据」态才让绘图区可聚焦（空态/错误态/加载态无可读内容，不占 tab 顺序）。 */
+  function setPlotA11y(interactive, M) {
+    if (interactive) {
+      plot.setAttribute('role', 'group');
+      plot.setAttribute('tabindex', '0');
+      plot.setAttribute('aria-label', '各模块做题量趋势折线图（' + TREND_GRAN_NAME[S.gran] + '，' + M
+        + ' 个时间点）。按左右方向键逐桶查看数值，Esc 收起提示。');
+    } else {
+      plot.removeAttribute('role');
+      plot.removeAttribute('tabindex');
+      plot.removeAttribute('aria-label');
+      if (document.activeElement === plot) plot.blur();
+    }
+  }
+
+  function collapse() {
+    S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
+    tip.hidden = true;
+    if (S.state === 'ready') drawPlot();
+  }
+
+  function fillTip(idx) {
+    const bk = S.buckets[idx];
+    if (!bk || !S.mods || !S.data) return;
+    tip.innerHTML = trendTipHtml(bk, S.mods, S.data.dates);
+    tip.hidden = false;
+  }
+
+  /* 定位：交给纯函数 trendPlaceTip（默认右侧、贴顶 14px、越界翻左并夹边）。 */
+  function placeTip() {
+    if (!S.geo || S.hi == null) { tip.hidden = true; return; }
+    const pos = trendPlaceTip(S.geo, S.hi, tip.offsetWidth, tip.offsetHeight);
+    tip.style.left = pos.left + 'px';
+    tip.style.top = pos.top + 'px';
+  }
+
+  /* 重绘：只替换 .viz-canvas 的 innerHTML（.viz-tip 是常驻兄弟，不会像 innerHTML 重绘那样被冲掉）；
+     宽高随状态切换（加载空坐标系 / 空态基线 / 折线），重绘保留 hi 并重新定位 tooltip。 */
+  function drawPlot() {
+    const W = Math.round(plot.clientWidth);
+    if (!W) return;
+    S.width = W;
+    if (S.state === 'loading') { canvas.innerHTML = trendFrameSvg(W); return; }
+    if (S.state === 'error' || !S.mods || !S.data) return;
+    const emptyAll = S.state === 'empty';
+    const res = trendDrawSvg(S.buckets, S.mods, {
+      W, H: W < 620 ? 176 : 220, hi: emptyAll ? null : S.hi,
+      summary: trendSummary(S.mods, emptyAll),
+    });
+    if (!res) return;
+    canvas.innerHTML = res.svg;
+    S.geo = emptyAll ? null : res.geo;
+    if (!emptyAll && S.hi != null) { fillTip(S.hi); placeTip(); }
+  }
+
+  function setLoadingUi(announce) {
+    S.state = 'loading'; S.data = null; S.mods = null; S.buckets = [];
+    S.hi = null; S.src = ''; S.pinned = false; S.geo = null; S.lastSpoken = '';
+    plot.classList.remove('is-error');
+    plot.setAttribute('aria-busy', 'true');
+    setPlotA11y(false);
+    tip.hidden = true;
+    granBox.hidden = false;
+    paintGran();
+    legend.hidden = false;
+    legend.classList.add('is-pending');
+    legend.setAttribute('aria-hidden', 'true');
+    legend.innerHTML = '';
+    if (tableBox) tableBox.innerHTML = '';
+    if (emptyEl) {
+      emptyEl.hidden = false;
+      emptyEl.className = 'viz-empty is-loading';
+      emptyEl.textContent = '正在统计各模块做题量…';
+    }
+    drawPlot();
+    if (announce) speak('正在重新加载做题量趋势。');
+  }
+
+  function showError() {
+    S.state = 'error'; S.hi = null; S.src = ''; S.pinned = false; S.geo = null; S.mods = null; S.buckets = [];
+    plot.classList.add('is-error');
+    plot.setAttribute('aria-busy', 'false');
+    setPlotA11y(false);
+    tip.hidden = true;
+    if (emptyEl) emptyEl.hidden = true;
+    canvas.innerHTML = '<p class="folio-chart-message" role="status">暂时无法加载做题量趋势。 '
+      + '<button type="button" class="viz-retry">重试</button></p>';
+    const btn = canvas.querySelector('.viz-retry');
+    if (btn) btn.onclick = () => { focusAfterRetry = true; reload(); };
+    legend.hidden = true;                      // 错误态：分段与图例都藏起来，避免「有控件没数据」
+    legend.classList.remove('is-pending');
+    granBox.hidden = true;
+    if (tableBox) tableBox.innerHTML = '';
+    speak('暂时无法加载做题量趋势。', true);
+  }
+
+  function renderData() {
+    const emptyAll = S.mods.every(x => x.total === 0);
+    S.state = emptyAll ? 'empty' : 'ready';
+    S.buckets = trendBuckets(S.mods, S.data.dates, S.gran);   // 按「当时选中的档位」分桶（加载中点过分段也算）
+    plot.classList.remove('is-error');
+    plot.setAttribute('aria-busy', 'false');
+    granBox.hidden = false;
+    paintGran();
+    legend.hidden = false;
+    legend.classList.remove('is-pending');
+    legend.removeAttribute('aria-hidden');
+    legend.innerHTML = trendLegendHtml(S.mods, emptyAll);
+    if (emptyAll) {
+      if (emptyEl) { emptyEl.hidden = false; emptyEl.className = 'viz-empty'; emptyEl.textContent = '近 30 天还没有做题记录'; }
+      setPlotA11y(false);
+      if (tableBox) tableBox.innerHTML = '';
+    } else {
+      if (emptyEl) emptyEl.hidden = true;
+      setPlotA11y(true, S.buckets.length);
+      if (tableBox) tableBox.innerHTML = trendTableHtml(S.mods, S.data.dates);
+    }
+    drawPlot();
+    if (focusAfterRetry && !emptyAll && root.isConnected) {
+      try { plot.focus({ preventScroll: true }); } catch (e) { }   // 重试成功后焦点不回落到 body
+    }
+    focusAfterRetry = false;
+  }
+
+  function onResult(res) {
+    if (!root.isConnected) return;             // 视图已被替换：DOM 丢弃即可（观察者靠 isConnected 自清）
+    const err = res && res.error;
+    if (err) {
+      // 401 / 代看失效：页面马上被 onExpired() / 清视角逻辑转走，不渲染错误、不播报
+      if (err.status === 401 || err.viewasExpired) return;
+      showError();
+      return;
+    }
+    const data = res && res.data;
+    if (!trendValid(data)) { showError(); return; }   // 坏数据一律当失败，不渲染脏图
+    S.data = data;
+    S.mods = trendMods(data);
+    renderData();
+  }
+
+  function reload() {
+    setLoadingUi(true);
+    API(TREND_API).then(data => ({ data }), error => ({ error })).then(onResult, onResult);
+  }
+
+  /* ---------- 粒度切换（零请求：用缓存的日粒度数据本地重分桶，同帧直切） ---------- */
+  granBox.addEventListener('click', ev => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('.seg-btn') : null;
+    if (!btn || !granBox.contains(btn)) return;
+    const g = +btn.dataset.gran;
+    if (g !== 1 && g !== 3 && g !== 7) return;
+    S.gran = g;
+    paintGran();                               // 按下态同步（先于重绘）
+    trendSaveGran(g);
+    S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
+    tip.hidden = true;
+    if (!S.mods || !S.data) return;            // 加载中：数据到达后按当时档位绘制
+    S.buckets = trendBuckets(S.mods, S.data.dates, S.gran);
+    if (S.state === 'ready') setPlotA11y(true, S.buckets.length);
+    drawPlot();                                // 图例数值三档不变、不重写；#viz-trend-table 不重建
+    clearTimeout(granTimer);
+    granTimer = setTimeout(() => speak('时间粒度：' + TREND_GRAN_NAME[g] + '，共 ' + S.buckets.length + ' 个时间点。', true), 200);
+  });
+
+  /* ---------- 读图：鼠标 / 触控 / 键盘 三套输入，共用 hi + src + pinned ---------- */
+  function bucketAt(clientX) {
+    const g = S.geo;
+    if (!g) return null;
+    const rect = plot.getBoundingClientRect();
+    if (!rect.width) return null;
+    const x = (clientX - rect.left) * (g.W / rect.width);     // 容差 1px：按实测宽度换算到 SVG 坐标
+    if (x < g.x0 - 6 || x > g.x1 + 6) return null;             // 绘图区外 → 视同移出
+    if (!g.pitch) return 0;
+    return Math.max(0, Math.min(S.buckets.length - 1, Math.round((x - g.x0) / g.pitch)));
+  }
+
+  function setHi(idx, src, pinned) {
+    if (S.state !== 'ready' || !S.geo) return;
+    if (idx == null || idx < 0 || idx >= S.buckets.length) return;
+    S.hi = idx; S.src = src; S.pinned = !!pinned;
+    drawPlot();                                // 竖线 + 命中桶内所有系列点升 r=3.4
+    fillTip(idx);
+    placeTip();
+  }
+
+  function announceBucket(force) {
+    if (S.hi == null || !S.mods || !S.data) return;
+    speak(trendLiveText(S.buckets[S.hi], S.mods, S.data.dates), force);
+  }
+
+  plot.addEventListener('pointerdown', ev => {
+    if (S.state !== 'ready' || !S.geo) return;
+    if (ev.pointerType === 'mouse') return;    // 鼠标点击不产生 tooltip、不跳转（纯只读卡片）
+    const idx = bucketAt(ev.clientX);
+    if (idx == null) { collapse(); return; }
+    if (S.pinned && S.hi === idx) { drag = false; collapse(); return; }   // 再点同一桶 → 收起
+    drag = true;
+    try { plot.setPointerCapture(ev.pointerId); } catch (e) { }
+    setHi(idx, 'touch', true);                 // 触控立即 sticky：抬手不消失
+    announceBucket();
+  });
+
+  plot.addEventListener('pointermove', ev => {
+    if (S.state !== 'ready' || !S.geo) return;
+    if (ev.pointerType === 'mouse') {
+      if (S.pinned) return;                    // 触控留下的 sticky 不被鼠标路过顶掉
+      const idx = bucketAt(ev.clientX);
+      if (idx == null) { if (S.hi != null && S.src === 'mouse') collapse(); return; }
+      if (S.hi === idx && S.src === 'mouse') { placeTip(); return; }
+      setHi(idx, 'mouse', false);              // 鼠标移动不播报（否则读屏会被刷屏）
+      return;
+    }
+    if (!drag || !S.pinned) return;            // 触控：按住横向拖动 scrub（360 屏桶距 ≈ 8px）
+    const idx = bucketAt(ev.clientX);
+    if (idx != null && idx !== S.hi) setHi(idx, 'touch', true);
+  });
+
+  plot.addEventListener('pointerup', ev => {
+    if (ev.pointerType === 'mouse' || !drag) return;
+    drag = false;
+    announceBucket();                          // 抬手时只播报最终桶
+  });
+  plot.addEventListener('pointercancel', () => {
+    drag = false;
+    if (S.pinned) collapse();                  // 页面开始纵向滚动：收起
+  });
+  plot.addEventListener('pointerleave', ev => {
+    if (ev.pointerType !== 'mouse' || S.src !== 'mouse') return;
+    collapse();
+  });
+
+  /* 文档级捕获：sticky 时点绘图区外任意处收起（视图已替换则自摘监听）。 */
+  const onDocDown = ev => {
+    if (!root.isConnected) { document.removeEventListener('pointerdown', onDocDown, true); return; }
+    if (!S.pinned) return;
+    if (plot.contains(ev.target)) return;      // 图内的点按由 plot 自己处理（同桶收起 / 换桶）
+    collapse();
+  };
+  document.addEventListener('pointerdown', onDocDown, true);
+
+  /* 键盘：单 tab stop（#viz-plot），不设 30 个 tab stop；鼠标点出的焦点不自动激活（:focus-visible 判定）。 */
+  plot.addEventListener('focusin', () => {
+    if (S.state !== 'ready' || S.pinned) return;
+    let kb = false;
+    try { kb = plot.matches(':focus-visible'); } catch (e) { kb = false; }
+    if (!kb) return;
+    setHi(S.buckets.length - 1, 'key', false); // 键盘进入默认读末桶（今天）
+    announceBucket();
+  });
+
+  plot.addEventListener('keydown', ev => {
+    if (S.state !== 'ready' || !S.geo) return;
+    const M = S.buckets.length;
+    const key = ev.key;
+    if (key === 'Escape') { if (S.hi != null) collapse(); return; }
+    if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
+    ev.preventDefault();                       // 防页面横向滚动 / 滚屏
+    const cur = S.hi == null ? M - 1 : S.hi;
+    let idx = cur;
+    if (key === 'ArrowLeft') idx = Math.max(0, cur - 1);
+    else if (key === 'ArrowRight') idx = Math.min(M - 1, cur + 1);
+    else if (key === 'Home') idx = 0;
+    else idx = M - 1;
+    if (S.hi === idx && S.src === 'key') { placeTip(); return; }   // 到头不再动（不循环）
+    setHi(idx, 'key', false);
+    announceBucket();
+  });
+
+  plot.addEventListener('focusout', () => {
+    if (S.src === 'key' && S.hi != null) collapse();   // 键盘激活的提示随焦点离开收起；触控 sticky 保持
+  });
+
+  /* 尺寸变化（旋转屏幕 / 侧栏收起展开 / 字号设置 / 浏览器缩放）：按新宽度重绘，保留 hi 与 pinned。 */
+  function onWidthMaybeChanged() {
+    if (!root.isConnected) return;
+    const W = Math.round(plot.clientWidth);
+    if (!W || W === S.width) return;           // 只认 >0.5px 取整后不同的宽度变化
+    drawPlot();                                // drawPlot 内部会 fillTip + placeTip，aria-label 随档位/桶数重算
+    if (S.state === 'ready') setPlotA11y(true, S.buckets.length);
+  }
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => {
+      if (!root.isConnected) { ro.disconnect(); return; }
+      onWidthMaybeChanged();
+    });
+    ro.observe(plot);
+  } else {
+    const onWinResize = () => {
+      if (!root.isConnected) { window.removeEventListener('resize', onWinResize); return; }
+      onWidthMaybeChanged();
+    };
+    window.addEventListener('resize', onWinResize);   // 仅在 ResizeObserver 不可用时的兜底
+  }
+
+  paintGran();                                 // 首次渲染就用记住的档位（避免先按 1 天再跳）
+  setLoadingUi(false);
+  request.then(onResult, onResult);
 }
 
 /* 时长口径（新题 / 作答 / 手动）已停用：卡片改为固定拆出答题、复习、解析三段，
@@ -1159,6 +1740,9 @@ async function viewDashboard() {
   const dashboardHash = location.hash;
   await stSettle();
   const heatmapRequest = API(DASH_HEAT_API).catch(() => null);
+  // 趋势卡单独成 Promise：不 await 进 Promise.all（它挂了不能把整页带进 fatal），
+  // 用 .then(ok, err) 吞掉 rejection（视图被替换时提前 return，裸 promise 会成 unhandled rejection）。
+  const trendRequest = API(TREND_API).then(data => ({ data }), error => ({ error }));
   const workspace = loadWorkspacePrefs();
   const [s, planD, enc, streak, acc] = await Promise.all([
     API('/api/stats'),
@@ -1293,6 +1877,27 @@ async function viewDashboard() {
             <a href="#/favorites"><span>收藏 ${uiIcon('arrow')}</span><strong>${s.fav.toLocaleString()}</strong></a>
           </div>
         </section>
+        <section class="folio-widget folio-trend" id="folio-trend" aria-labelledby="folio-trend-title">
+          <div class="folio-panel-head">
+            <h2 id="folio-trend-title">各模块做题量趋势</h2>
+            <div class="viz-tools">
+              <span class="viz-range">近 30 天 · 单位：题</span>
+              <div class="seg seg-sm" role="group" aria-label="趋势时间粒度" id="viz-gran">
+                <button type="button" class="seg-btn on" aria-pressed="true" data-gran="1">1 天</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-gran="3">3 天</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-gran="7">一周</button>
+              </div>
+            </div>
+          </div>
+          <div class="viz-plot" id="viz-plot" aria-busy="true">
+            <div class="viz-canvas"></div>
+            <p class="viz-empty is-loading">正在统计各模块做题量…</p>
+            <div class="viz-tip" aria-hidden="true" hidden></div>
+          </div>
+          <ul class="viz-legend is-pending" aria-label="图例（近 30 天各模块合计，单位：题）" aria-hidden="true"></ul>
+          <p class="sr-only" id="viz-trend-live" role="status" aria-live="polite"></p>
+          <div class="sr-only" id="viz-trend-table"></div>
+        </section>
       </div>
       ${encHtml(enc.items)}
       <section class="folio-widget folio-weak" aria-labelledby="folio-weak-title">
@@ -1310,6 +1915,7 @@ async function viewDashboard() {
   const resume = app.querySelector('#folio-resume');
   if (resume) resume.onclick = () => loadSession() ? resumeSession() : nav();
   bindDashboardHeatmap(app.querySelector('.folio-heat-body'), heatmapRequest);
+  bindTrendCard(app.querySelector('#folio-trend'), trendRequest);
   hubLoad(app.querySelector('.folio-weak-list'), () => API('/api/weak'), weak =>
     (weak.rows || []).slice(0, 12).map(r => `<a class="folio-weak-item" href="#/browse?kadian=${encodeURIComponent(r.kd)}">
       <div><b>${esc((r.kd || '').split('/').pop())}</b><small>${esc(r.m)} · 做过 ${r.seen} · 对 ${r.c || 0} · 错 ${r.w || 0} · 遗忘 ${r.lp || 0}</small></div>
