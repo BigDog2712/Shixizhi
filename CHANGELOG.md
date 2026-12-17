@@ -12,7 +12,7 @@
 #### 更新说明（应用内公告原文）
 
 ```
-新增：总览主页新增「各模块做题量趋势」折线图，一眼看出近 30 天判断推理、言语理解与表达、数量关系、资料分析、常识判断、政治理论六个模块每天做了多少题；可切换按 1 天 / 3 天 / 一周查看，鼠标悬停或用键盘方向键可读每一格的具体题数。
+新增：主页新增「各模块做题量趋势」折线图，按判断推理、言语理解与表达、数量关系、资料分析、常识判断、政治理论六个模块展示近 30 天做题量；可切换按 1 天 / 3 天 / 一周为节点查看，悬停、点按或用键盘方向键可看每个时间点的具体题数。
 刷新页面即可生效。
 ```
 
@@ -22,7 +22,7 @@
 - **图形**：SVG 按 `#viz-plot` 实测宽度 1:1 绘制（`viewBox` 宽高 = 实际像素，不靠固定 viewBox 缩放），宽档 H=220 / 5 个 X 标签、容器 < 620 进窄档 H=176 / 3 个标签——11px 刻度在手机上不被缩小；2px 折线直连（不做样条）、Y 轴恒从 0 起按整数 nice step 取整、6 条线颜色绑模块（新增 `--viz-cat-1..6` 亮/暗两套字面 oklch token，不随调色板变化）；桶数 > 12 只标末点、≤ 12 逐桶标点、0 值贴基线参与连线、`null` 断线、整模块零活跃不画线且图例淡化（数值仍显示 `0`）。图例只读不可点，卡片纯只读不跳转。
 - **三态与交互**：加载（空坐标系 + 「正在统计各模块做题量…」）、空（仅 y=0 基线 + 「近 30 天还没有做题记录」，图例保留 6 项全 0 不淡化）、错误（左对齐「暂时无法加载做题量趋势。」+ 重试，分段与图例隐藏）；401 / 代看失效静默，不渲染错误也不播报。鼠标（按桶取最近索引 + 竖线 + tooltip，`top` 恒 14px、贴边翻左并夹边，点击不产生 tooltip）、触控（按下即 sticky、按住横拖 scrub、再点同桶或点图外任意处收起、`pointercancel` 收起、`touch-action:pan-y` 不抢纵向滚动）、键盘（`#viz-plot` 单 tab stop，`← / → / Home / End / Esc`，`:focus-visible` 进入自动读末桶，失焦收起）；`ResizeObserver` 观察 `#viz-plot`，宽度变化按新宽度重绘并保留激活桶与 tooltip 位置，视图已替换时自摘观察者；档位记忆 `localStorage['kg_trend_gran']`（非法值回退 1 天）。
 - **无障碍**：`#viz-plot` 仅在「有数据」态具备 `role="group" tabindex="0"` 与含档位 / 时间点数的 aria-label；`svg[role=img]` 带「近 30 天各模块做题量，共 N 题。…」摘要；`#viz-trend-live`（role=status）按单桶 / 聚合桶 / 全 0 三种格式逐桶播报，鼠标移动不播报；`#viz-trend-table` 为 30 天 × 7 列 sr-only 数据表（含合计行，切档不重写）；tooltip `aria-hidden`。`.viz-tip` 字号 `.8rem`、标题 `.7667rem`（随 App 字号缩放），`(pointer:coarse)` 下分段按钮与重试按钮加高到 44px；图内小字与占位文案显式 `text-shadow:none`，不被 `.dash.folio` 的字影糊脏；`.seg` 原规则未改，答题页样式零变化。
-- **验证**：`node --check static/app.js`、`py_compile server.py`、`git diff --check` 通过；`python -m unittest discover -s tests` 共 151 项、150 通过（唯一失败 `test_viewas_accuracy.AccuracyQueryTest.test_real_accuracy_queries_and_aggregation_semantics` 为既有源码正则失配，与本次改动无关），其中新增 `tests/test_trend_module.py` 25 项（接口口径内存 sqlite 夹具 + 前端纯函数 node 断言 + 静态契约）。另用 headless Chrome 对真实 `style.css` 与 `bindTrendCard` 驱动 74 项交互断言全部通过（鼠标 / 触控 / 键盘 / 切档零请求 / Resize / 三态 / 401 静默），量得 1180 视口 svg 1048×220（1:1、11px 真实像素、无横向溢出）、390 视口 svg 340×176 且只有 3 个 X 标签、360 视口 tooltip 不出绘图区。
+- **验证**：`node --check static/app.js`、`py_compile server.py`、`git diff --check` 通过；`python -m unittest discover -s tests` 共 152 项、151 通过（唯一失败 `test_viewas_accuracy.AccuracyQueryTest.test_real_accuracy_queries_and_aggregation_semantics` 在改动前即失败：该用例按 AST 统计 `/api/accuracy/v2` 分支内 `q_all` 字符串常量应为 2 个，而现状为 3 个，与本次改动无关），其中新增 `tests/test_trend_module.py` 25 项（接口口径内存 sqlite 夹具 + 前端纯函数 node 断言 + 静态契约）。另用 headless Chrome 对真实 `style.css` 与 `bindTrendCard` 驱动 74 项交互断言全部通过（鼠标 / 触控 / 键盘 / 切档零请求 / Resize / 三态 / 401 静默），量得 1180 视口 svg 1048×220（1:1、11px 真实像素、无横向溢出）、390 视口 svg 340×176 且只有 3 个 X 标签、360 视口 tooltip 不出绘图区。
 
 ### 追加（构建号 shixizhi-1.0.0-preview.20261217a）：模考解析题号条改为单行滑动
 
