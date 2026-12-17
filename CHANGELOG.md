@@ -7,6 +7,25 @@
 
 ## re1.2.0 — 2026-12-17
 
+### 追加（构建号 shixizhi-1.0.0-preview.20261217c）：总览趋势卡改为各模块正确率趋势
+
+#### 更新说明（应用内公告原文）
+
+```
+新增：主页新增「各模块正确率趋势」折线图，按判断推理、言语理解与表达、数量关系、资料分析、常识判断、政治理论六个模块，展示近 30 天每日正确率（首答口径，按已判分题数加权），Y 轴固定 0–100%；可切换按 1 天 / 3 天 / 一周为节点查看，悬停、点按或用键盘方向键可看每个时间点的正确率与「答对/已判分」样本量。
+刷新页面即可生效。
+```
+
+- **版本号**：上一构建为 `shixizhi-1.0.0-preview.20261217b`（未发布线上），本次顺延为 **`shixizhi-1.0.0-preview.20261217c`**。`static/index.html` 的 `kg-app-ver` 与 3 处 `?v=`、`static/app.js` 的 `APP_VER`、`tests/test_qbank_material_fix.py` 的版本断言同步；`APP_RELEASE_NOTES` 换成本段公告。
+- **根因**：上一构建（`20261217b`，仅本地、未发布）把总览趋势卡的指标做成「每日做题量（题）」，用户明确纠正要的是**正确率（%）**。本次指标改为正确率，并与主页顶部「各模块正确率」（`/api/accuracy/summary`）**同一首答口径**，量纲同为单位 %；差别只在显示精度——顶部沿用既有取整（`76%`），趋势卡用 1 位小数（`76.5%`）。卡片位置、配色、位置骨架、三档粒度、切档零请求、无障碍模型全部沿用，只换指标与口径。
+- **接口**：`GET /api/stats/module-trend?days=30&token=…[&as=…]` 路径、`need_uid`、`VIEWAS_READ_ALLOW` 白名单不变；响应 `{from, to, dates[30], modules[6], excluded}`，`modules[i] = {m, n, c, counts[30], hits[30]}`——`counts` 每日**已判分题数**（分母）、`hits` 每日**答对题数**（分子）、`n = Σcounts`、`c = Σhits`；**删除 `total`、不返回 `acc`**（小数只在客户端算一次，避免 Python `round` 的 half-even 与 JS `Math.round` 的 half-up 差 0.1）。恒 6 项按 `TREND_MODULES` 顺序（不随数值排名变动）。
+- **首答口径**（与 `/api/accuracy/summary` 同源）：先全局 `ROW_NUMBER() OVER (PARTITION BY it.qid ORDER BY IFNULL(it.graded_at, gp.started), it.gid)` 取 `rn=1` 的非复习非模考有效作答（`IFNULL(gp.mode,'') NOT IN ('review','exam')`、`graded_at IS NOT NULL`、`IFNULL(dropped,0)=0`、`TRIM(choice)`/`TRIM(answer)` 均非空），**窗口过滤只在 CTE 外层**（`date(a.d) BETWEEN ? AND ?`）——窗口外已首答的旧题，窗口内重做不再算首答、也不落进窗口；模考 `mode='exam'` 逐行全计不去重，归日 `date(COALESCE(NULLIF(answered_at,''), graded_at))`；`ok = CASE WHEN UPPER(TRIM(choice)) = UPPER(TRIM(answer)) THEN 1 ELSE 0 END`（不用 `it.correct`）；模块 `TRIM(IFNULL(q.module,''))`，**必须 `LEFT JOIN qdb.questions`**（缺题的行要能被 `excluded` 数到，`INNER JOIN` 会整行丢）；未知/空/缺题模块只累加 `excluded`（仅诊断）；不含 `review` 组、不查 `srs`/旧 `reviews`（故 Σn 可能小于热力图当日题数，属预期）。`days` 仍钳制 7–90、默认 30，日期基准取 `server.today()` 不用 SQLite `date('now')`。
+- **前端数值**：唯一入口 `trendPct(c, n)`（`n<=0 → null`；`c<=0 → '0%'`；`c>=n → '100%'`；其余 `Math.round(c*1000/n)/10` 并夹 0.1–99.9，整数省略 `.0`）——tooltip 主值 / 图例 / 读屏播报 / sr 表 / svg 摘要共用；桶值 `vals[i] = Σn>0 ? {c:Σhits, n:Σcounts} : null`（**题数加权**，不是每日百分比的算术平均；**null 只由 Σn=0 判定**）；整卡空态 = 所有模块 `n === 0`，全 0% 是正常有数据态。`trendValid` 严格校验 30 个递增日期 / 六模块顺序名 / 非负整数 / `hits<=counts` / `n=Σcounts` / `c=Σhits`，旧 `{total, counts}` 形状拒收（直接进错误态）。
+- **视觉**：Y 轴恒 **0–100%**，恒 5 条水平网格 `0% / 25% / 50% / 75% / 100%`，`Y(v) = y1 − v/100 × (y1 − y0)`，`PL` 固定 `38`（删除 `trendNiceStep` / `yMax` 自适应量程 / `maxV===0` 空分支 / 「0 值非末点不跳点」规则）；加载态与空态改画**同一副固定坐标系**（带 `0%–100%` 刻度，与有数据态逐像素一致，切档/出入态不跳量程）。`0%` 是有效值：照常出点、贴基线 `y1`；`N ≤ 12` 每非空点 `r=2.4`、末点 `r=3.2`；`N > 12` 只画末点 **+ 孤立点**（左右邻桶均 null / 越界）`r=3.2`（否则隔几天才做一次的模块在 1 天档整段隐形），单点不画 path 只出点；悬停桶内该模块点升到 `r=3.4`；整模块 Σn=0 → 不画线不出点。tooltip 改 **4 列**（色点 / 模块名 / 主值正确率 / 次值 `对/总`），`min-width:208px`，第 3/4 列定宽 `2.9333rem` / `2.8rem`、`em` 新增 `font-size:.7333rem`、`b` 去掉 `padding-inline-start:12px` 改 `text-align:right`（rem 随 App 字号缩放不溢出）；无数据行主值 `—` + 次值留空 + `.is-null`。图例值 = 30 天整体 `trendPct(c, n)`，`n=0` → `—` + `.is-null`（不再产 `.is-empty`）；`.viz-tip` 之外 `.viz-*` / `--viz-cat-1..6` 亮暗两套 / `.seg.seg-sm` 原规则未动。
+- **交互 / 无障碍**：切档零请求（仍只在客户端重分桶，`1 天 30 桶 / 3 天 10 桶 / 一周 5 桶`）、`localStorage['kg_trend_gran']` 档位记忆、鼠标 / 触控 sticky 与 scrub / 键盘 `← → Home End Esc`、单 tab stop、`ResizeObserver`、401 与代看失效静默全部保留；文案与读屏换正确率版：标题「各模块正确率趋势」、副标题「近 30 天 · 单位：%」、加载「正在统计各模块正确率…」、空「近 30 天还没有作答记录」、错误「暂时无法加载正确率趋势。」+ 重试（只重取一次接口）、`#viz-plot` aria-label「各模块正确率趋势折线图（1 天，30 个时间点）。按左右方向键逐桶查看，Esc 收起提示。」、图例 `aria-label="图例（近 30 天整体正确率）"`；`trendLiveText` 逐项读 `10月1日：判断推理 66.7%（2/3 题），言语理解与表达 无数据，…。`，整桶全 null 读 `各模块均无作答记录。`，全 0% 照常逐项读 `0%（0/3 题）`；sr 表 caption 改「近 30 天各模块每日正确率（首答口径；答对/已判分）」，单元格 `66.7%（2/3）` / `—`，合计行 = 30 天整体。
+- **上一构建说明**：`20261217b` 的「各模块做题量趋势」从未上线（仅本地提交），本构建整体替换其指标与文案，线上不存在做题量版趋势卡。
+- **验证**：`node --check static/app.js`、`python -m py_compile server.py`、`git diff --check` 通过；`tests/test_trend_module.py` 按新口径整体重写（33 项：静态契约 8 + 接口口径 10 + 前端纯函数 15），`python -m unittest tests.test_trend_module -v` 全绿；`python -m unittest discover -s tests` 结果见提交说明（唯一基线失败 `tests/test_viewas_accuracy.py::AccuracyQueryTest::test_real_accuracy_queries_and_aggregation_semantics` 与本次无关，该用例自 `/api/accuracy/v2` 重构后即未同步）。未启动 server、`data/` 未产生任何文件。
+
 ### 追加（构建号 shixizhi-1.0.0-preview.20261217b）：主页新增各模块做题量趋势折线图
 
 #### 更新说明（应用内公告原文）

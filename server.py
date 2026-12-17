@@ -1908,9 +1908,10 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：主页新增「各模块做题量趋势」折线图，按判断推理、言语理解与表达、数量关系、资料分析、"
-                     "常识判断、政治理论六个模块展示近 30 天做题量；可切换按 1 天 / 3 天 / 一周为节点查看，"
-                     "悬停、点按或用键盘方向键可看每个时间点的具体题数。\n"
+APP_RELEASE_NOTES = ("新增：主页新增「各模块正确率趋势」折线图，按判断推理、言语理解与表达、数量关系、资料分析、"
+                     "常识判断、政治理论六个模块，展示近 30 天每日正确率（首答口径，按已判分题数加权），"
+                     "Y 轴固定 0–100%；可切换按 1 天 / 3 天 / 一周为节点查看，"
+                     "悬停、点按或用键盘方向键可看每个时间点的正确率与「答对/已判分」样本量。\n"
                      "刷新页面即可生效。")
 
 
@@ -4301,43 +4302,74 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"days": [{"d": d, "n": m[d]} for d in sorted(m)]})
 
         if path == "/api/stats/module-trend":
-            # 总览「各模块做题量趋势」：近 N 天 × 六模块的每日判分题数（一次返回日粒度，前端本地分桶）。
-            # 口径与 done_by_day 的 practice_items 分支逐条一致：一次判分算一题、dropped=1 不计、
-            # exam 组必须选了选项、exam 归日优先 answered_at；不查 reviews（老记录无逐题模块，硬兜会错归模块）。
-            # 模块只认 qdb.questions.module 精确等于 TREND_MODULES 之一，未知/空模块计入 excluded（仅诊断）。
+            # 总览「各模块正确率趋势」：近 N 天 × 六模块的每日 (已判分题数 n, 答对题数 c)，一次返回日粒度，
+            # 前端本地算 pct 与分桶（三档 1 天 / 3 天 / 一周零请求）。
+            # 口径与 /api/accuracy/summary 的首答口径逐条同源：
+            #   - first_rows：每题 qid 在**全历史**上取最早一次有效作答（graded_at 非空、dropped=0、
+            #     choice/answer 去空格后非空、mode 非 review/exam；用 IFNULL(gp.mode,'') 包住，否则 NULL 模式
+            #     会被 NOT IN 的三值逻辑误滤）。rn=1 在 CTE 里取，日期窗口过滤只在最外层——
+            #     窗口外首答过的旧题，窗口内重做不得算成首答；排序键与 accuracy/summary 完全一致；
+            #   - exam_rows：模考每行都算（不去重、不参与 ROW_NUMBER），同样要求已判分 / 未 dropped /
+            #     choice 与 answer 非空；归日优先 answered_at（空则退回 graded_at）；
+            #   - ok 用 UPPER(TRIM(choice)) = UPPER(TRIM(answer)) 字符串比对，不用 it.correct；
+            #   - 不含 review 组、不查 srs、不查旧 reviews 表（因此 Σn 可能小于热力图当日题数，属预期）；
+            #   - LEFT JOIN qdb.questions：必须 LEFT，题库缺题的行才会留在结果里被 excluded 数到
+            #     （INNER JOIN 会整行丢掉、诊断数恒少）；TRIM(module) 精确等于 TREND_MODULES 之一才入线，
+            #     缺题 / 空模块 / 六名之外只累加 excluded（仅诊断，界面不展示）。
+            # 服务端不算 acc、不返回 total：小数只在客户端 trendPct(c, n) 算一次，
+            # 避免 Python round 的 half-even 与 JS Math.round 的 half-up 差 0.1。
             # 日期基准取 server.today()（本地日期），不用 SQLite 的 date('now')，避免两边差一天。
             days = max(7, min(90, _int(g("days"), 30)))
             uid = need_uid(g("token"))
             end = datetime.date.fromisoformat(today())
             dates = [(end - datetime.timedelta(days=days - 1 - i)).isoformat() for i in range(days)]
             rows = q_all("""
-                SELECT module AS m, d, COUNT(*) AS n FROM (
-                    SELECT TRIM(IFNULL(q.module, '')) AS module,
-                           date(CASE WHEN gp.mode='exam'
-                                     THEN COALESCE(NULLIF(it.answered_at,''), it.graded_at)
-                                     ELSE it.graded_at END) AS d
-                      FROM practice_items it
-                      JOIN practice_groups gp ON gp.gid = it.gid
-                      LEFT JOIN qdb.questions q ON q.qid = it.qid
-                     WHERE gp.uid = ?
-                       AND it.graded_at IS NOT NULL
+                WITH first_rows AS (
+                    SELECT it.qid qid,
+                           date(COALESCE(NULLIF(it.answered_at,''), it.graded_at)) d,
+                           CASE WHEN UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer)) THEN 1 ELSE 0 END ok,
+                           ROW_NUMBER() OVER (PARTITION BY it.qid
+                                              ORDER BY IFNULL(it.graded_at, gp.started), it.gid) rn
+                      FROM practice_items it JOIN practice_groups gp ON gp.gid = it.gid
+                     WHERE gp.uid = ? AND it.graded_at IS NOT NULL
                        AND IFNULL(it.dropped, 0) = 0
-                       AND (gp.mode <> 'exam' OR TRIM(IFNULL(it.choice,'')) <> '')
-                ) WHERE d BETWEEN ? AND ?
-                GROUP BY module, d
-            """, (uid, dates[0], dates[-1]))
+                       AND IFNULL(gp.mode, '') NOT IN ('review','exam')
+                       AND TRIM(IFNULL(it.choice,'')) <> '' AND TRIM(IFNULL(it.answer,'')) <> ''
+                ), exam_rows AS (
+                    SELECT it.qid qid,
+                           date(COALESCE(NULLIF(it.answered_at,''), it.graded_at)) d,
+                           CASE WHEN UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer)) THEN 1 ELSE 0 END ok
+                      FROM practice_items it JOIN practice_groups gp ON gp.gid = it.gid
+                     WHERE gp.uid=? AND gp.mode='exam' AND it.graded_at IS NOT NULL
+                       AND IFNULL(it.dropped,0)=0 AND TRIM(IFNULL(it.choice,''))<>''
+                       AND TRIM(IFNULL(it.answer,''))<>''
+                ), allrows AS (
+                    SELECT qid, d, ok FROM first_rows WHERE rn = 1
+                    UNION ALL
+                    SELECT qid, d, ok FROM exam_rows
+                )
+                SELECT TRIM(IFNULL(q.module,'')) m, date(a.d) d,
+                       COUNT(*) n, SUM(CASE WHEN a.ok=1 THEN 1 ELSE 0 END) c
+                  FROM allrows a LEFT JOIN qdb.questions q ON q.qid = a.qid
+                 WHERE date(a.d) BETWEEN ? AND ?
+                 GROUP BY m, d
+            """, (uid, uid, dates[0], dates[-1]))
             idx = {d: i for i, d in enumerate(dates)}
-            rows_by = {m: [0] * days for m in TREND_MODULES}
+            counts_by = {m: [0] * days for m in TREND_MODULES}
+            hits_by = {m: [0] * days for m in TREND_MODULES}
             excluded = 0
             for r in rows:
-                m, d, n = r["m"], r["d"], int(r["n"] or 0)
-                if m in rows_by and d in idx:
-                    rows_by[m][idx[d]] += n
+                m, d = r["m"], r["d"]
+                n, c = int(r["n"] or 0), int(r["c"] or 0)
+                if m in counts_by and d in idx:
+                    counts_by[m][idx[d]] += n
+                    hits_by[m][idx[d]] += c
                 else:
                     excluded += n
             return self._send(200, {
                 "from": dates[0], "to": dates[-1], "dates": dates,
-                "modules": [{"m": m, "total": sum(rows_by[m]), "counts": rows_by[m]} for m in TREND_MODULES],
+                "modules": [{"m": m, "n": sum(counts_by[m]), "c": sum(hits_by[m]),
+                             "counts": counts_by[m], "hits": hits_by[m]} for m in TREND_MODULES],
                 "excluded": excluded,
             })
 

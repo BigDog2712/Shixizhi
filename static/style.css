@@ -3307,7 +3307,7 @@ html[data-theme="dark"] .palette-preview {
   .bank-row-actions {width:100%;justify-content:flex-start}
 }
 
-/* ===== 主页 · 各模块做题量趋势（折线） ===== */
+/* ===== 主页 · 各模块正确率趋势（折线，固定 0–100% 量程） ===== */
 :root{
   --viz-cat-1:oklch(65.4% .112 253);   /* 钢蓝 */
   --viz-cat-2:oklch(63%   .128 70);    /* 赭橙 */
@@ -3349,15 +3349,18 @@ html[data-theme="dark"]{
 .viz-cat-4{--c:var(--viz-cat-4)} .viz-cat-5{--c:var(--viz-cat-5)} .viz-cat-6{--c:var(--viz-cat-6)}
 
 /* tooltip（字号按裁决 C 用 rem：默认 15px 根字号下与 12 / 11.5px 像素等价，随 App 字号放大） */
-.viz-tip{position:absolute;z-index:5;pointer-events:none;min-width:138px;max-width:calc(100% - 8px);padding:8px 10px;border:1px solid var(--rule-2);
+.viz-tip{position:absolute;z-index:5;pointer-events:none;min-width:208px;max-width:calc(100% - 8px);padding:8px 10px;border:1px solid var(--rule-2);
   border-radius:8px;background:var(--surface);box-shadow:var(--shadow-lift);color:var(--ink);font-size:.8rem;line-height:1.5;text-shadow:none}
 .viz-tip[hidden]{display:none}
 .viz-tip-h{color:var(--ink-2);font-size:.7667rem;margin-bottom:4px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.viz-tip-row{display:grid;grid-template-columns:6px minmax(0,1fr) auto;align-items:center;gap:6px;white-space:nowrap}
+.viz-tip-row{display:grid;grid-template-columns:6px minmax(0,1fr) 2.9333rem 2.8rem;align-items:center;gap:6px;white-space:nowrap}
 .viz-tip-row i{width:6px;height:6px;border-radius:50%;background:var(--c)}
 .viz-tip-row span{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis}
-.viz-tip-row b{color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums;padding-inline-start:12px}
+.viz-tip-row b{color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums;text-align:right}
+.viz-tip-row em{font-style:normal;color:var(--ink-3);font-weight:500;font-size:.7333rem;font-variant-numeric:tabular-nums;text-align:right}
 .viz-tip-row.is-null b{color:var(--ink-3);font-weight:500}
+/* 主值 / 次值列为定宽（2.9333rem / 2.8rem：默认 15px 根字号下 = 44px / 42px），逐行同列右缘对齐：
+   44px 放得下 100% 与 99.9%，42px 放得下 120/180；随 App 字号等比缩放不溢出。 */
 
 /* 图例（纯只读：不挂点击、不可聚焦；顺序 = 折线序 = tooltip 行序） */
 .viz-legend{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 18px;list-style:none;margin:10px 0 0;padding:0;text-shadow:none}
