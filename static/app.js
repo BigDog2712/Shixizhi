@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261218a';
+const APP_VER = 'shixizhi-1.0.0-preview.20261218b';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -292,6 +292,20 @@ async function syncReviewIntervals(S) {
   } catch (e) {
     rest.forEach(c => delete c.review_intervals);
   }
+}
+/* 四档天数的「奖惩版」：这题刚选完选项，把客观对错一并带上再问一遍，
+   答对拉长、答错缩短。服务端只把倍率乘在本次到期日上，四档编号不变。
+   只在「揭晓答案」那一刻问一次，且一定在 renderOptions 之前 await 完成——
+   第一次画出来就是奖惩后的数字，不需要「先画旧值再就地改」的二次刷新。 */
+async function refreshReviewIntervals(S, c, answer) {
+  if (!isRev(S) || !c || !c.id) return;
+  try {
+    const body = { ids: [c.id] };
+    if (answer) body.answer = answer;      // 不传 = 没选选项，与旧口径逐档一致
+    const d = await POST('/api/review-intervals', body);
+    const t = (d && d.tables) || {};
+    if (t[String(c.id)]) c.review_intervals = t[String(c.id)];
+  } catch (e) { /* 网络失败就保留卡片上那份，只影响文案精度 */ }
 }
 const GRADE_BY_KEY = { '1': 1, '2': 3, '3': 4, '4': 5 };
 /* 揭晓答案后有一小段「不接评分」的窗口：连点 / 长按重复触发的第二下会落到
@@ -2349,7 +2363,7 @@ function viewReviewSetup() {
     </section>
     <section class="card review-start-card">
       <h2>错题复习</h2>
-      <p class="sub">把<strong>所有做错过的题</strong>（含已掌握的题）当作复习池重新过一遍，一次 15 题，做完即止。结果同样记入今日复习与复习间隔：做对拉长间隔，做错缩短间隔，「没做」按「忘记」记一次。</p>
+      <p class="sub">把<strong>所有做错过的题</strong>（含已掌握的题）当作复习池重新过一遍，一次 15 题，做完即止。结果同样记入今日复习与复习间隔：做对拉长间隔，做错缩短间隔，没做则间隔不变。</p>
       <div class="review-start-actions">
         <button class="btn" id="review-wrong-start">错题复习（15 题一组）${uiIcon('arrow')}</button>
       </div>
@@ -4134,10 +4148,10 @@ function renderAct() {
    · 解析只在作答后出现，且与选项各自折叠、互不影响
    · 掌握程度出现两次：不想看解析时用上面那条，看完长解析不用往回滚，用下面那条 */
 function revRateBtns(card) {
-  return `<button class="g-again" data-g="1">忘记<small>1 · 完全没印象 · ${gradeDueLabel(1, card)}</small></button>
-    <button class="g-hard" data-g="3">困难<small>2 · 想起来一点 · ${gradeDueLabel(3, card)}</small></button>
-    <button class="g-good" data-g="4">一般<small>3 · 基本记得 · ${gradeDueLabel(4, card)}</small></button>
-    <button class="g-easy" data-g="5">熟悉<small>4 · 很稳 · ${gradeDueLabel(5, card)}</small></button>`;
+  return `<button class="g-again" data-g="1">忘记<small>1 · 完全没印象 · <span class="due" data-due="1">${gradeDueLabel(1, card)}</span></small></button>
+    <button class="g-hard" data-g="3">困难<small>2 · 想起来一点 · <span class="due" data-due="3">${gradeDueLabel(3, card)}</span></small></button>
+    <button class="g-good" data-g="4">一般<small>3 · 基本记得 · <span class="due" data-due="4">${gradeDueLabel(4, card)}</span></small></button>
+    <button class="g-easy" data-g="5">熟悉<small>4 · 很稳 · <span class="due" data-due="5">${gradeDueLabel(5, card)}</span></small></button>`;
 }
 function revRateHtml(slot, graded, card) {
   const tip = graded
@@ -4159,22 +4173,12 @@ function renderRevAct(act, c) {
           <span class="sub" style="margin:0">点上面的选项作答也行，凭回忆直接评也行</span>
         </div>
         <div class="grade" id="grade-bar">${revRateBtns(c)}</div>
-        <p class="sub rev-rate-tip">不想看选项就点上面的档位直接评，评完自动进入下一题；键盘 1 / 2 / 3 / 4 现在用来选 A / B / C / D。想先核对答案，点下面这行或直接按 0。</p>
-        <div class="row" style="margin-top:10px"><button class="btn ghost sm" id="btn-reveal" type="button">🙈 直接看答案与解析（按 0）</button><button class="btn ghost sm" id="btn-skip" type="button">⏭ 这题没做（按「忘记」记入复习）</button></div>
+        <p class="sub rev-rate-tip">不想看选项就点上面的档位直接评，评完自动进入下一题；键盘 1 / 2 / 3 / 4 现在用来选 A / B / C / D。想先核对答案，点下面的按钮或直接按 0。</p>
+        <div class="row" style="margin-top:10px"><button class="btn ghost sm" id="btn-reveal" type="button">🙈 直接看答案与解析（按 0）</button></div>
       </div>${noteBox(c)}`;
     act.querySelectorAll('.grade button').forEach(b => b.onclick = () => doGrade(+b.dataset.g));
     const rv = document.getElementById('btn-reveal');
     if (rv) rv.onclick = doReveal;
-    const sk = document.getElementById('btn-skip');
-    // 跳过 = 没做：按「忘记」照常写一次复习记录与间隔，不是「移除这题」。
-    // 与上面的「直接看答案」本质不同：看答案是自评（不产生作答流水），跳过要留成绩。
-    if (sk) sk.onclick = async () => {
-      if (sk.dataset.busy) return;
-      sk.dataset.busy = '1';
-      sk.disabled = true;
-      await doGrade(1, { quiet: true });
-      toast('已跳过 · 按「忘记」记入复习计划');
-    };
     bindNoteBox(act, c);
     return;
   }
@@ -4734,6 +4738,12 @@ async function doReveal() {
   try { const d = await API('/api/question?id=' + c.id); S.full = d.card; } catch (e) { return fatal(e); }
   // 揭晓时服务端会现算四档天数：换掉卡片上那份旧的，档位条不再显示过期数字
   if (isRev(S) && S.full && S.full.review_intervals) c.review_intervals = S.full.review_intervals;
+  // 选了选项就把客观对错一起带上再问一遍：答对拉长、答错缩短（倍率只乘在到期日上，档位编号不变）。
+  // 没选选项 = 纯自评，不传 answer，四档天数与旧口径逐档一致。
+  // 放在 renderOptions 之前取回，第一次画出来就是奖惩后的数字，不会先闪一下旧值。
+  if (isRev(S) && S.chosen) {
+    await refreshReviewIntervals(S, c, revAnsweredRight(S) ? 'right' : 'wrong');
+  }
   // 复习：记下「这题已展开解析」与当时的选项，跳回上一题时才还原得出来
   if (isRev(S)) {
     S.fulls = S.fulls || {};
@@ -4967,10 +4977,12 @@ async function doGrade(g, opt) {
     gr = await POST('/api/grade', { id: c.id, grade: g, choice: S.chosen || '',
                                     gid: S.gid || '', revise: (!first && rev) ? 1 : 0 });
     if (!gr || gr.ok !== true) throw new Error('未收到评分确认');
-    if (gr.interval != null && gr.interval !== undefined) {
+    // 用 due_days（本次到期日）而不是 interval（纯 SM-2 值）：选了选项时两者会差一个倍率
+    const due = (typeof gr.due_days === 'number') ? gr.due_days : gr.interval;
+    if (due != null && due !== undefined) {
       const labels = { 1: '忘记', 3: '困难', 4: '一般', 5: '熟悉' };
       const tip = document.getElementById('rev-tip');
-      if (tip) tip.textContent = `已评为「${labels[g] || '掌握'}」· 下次复习：${gr.interval <= 1 ? '1 天后' : gr.interval + ' 天后'}`;
+      if (tip) tip.textContent = `已评为「${labels[g] || '掌握'}」· 下次复习：${due <= 1 ? '1 天后' : due + ' 天后'}`;
     }
   } catch (e) {
     S._grading = false;
@@ -4978,11 +4990,14 @@ async function doGrade(g, opt) {
     return;
   }
   if (first) S.times.push(dur); else if (rec && !rec.ms) rec.ms = dur;
-  if (typeof gr.interval === 'number') S.lastInterval = gr.interval;
-  // 回溯：边答边对记「看答案那一刻」的选择与客观正误；复习模式没有选项，用自评档位判对错
+  const dueDays = (typeof gr.due_days === 'number') ? gr.due_days : gr.interval;
+  if (typeof dueDays === 'number') S.lastInterval = dueDays;
+  // 回溯：边答边对记「看答案那一刻」的选择与客观正误。
+  // 复习模式：选了选项就用客观对错（对错只影响到期日，不影响掌握档位）；
+  // 没选选项 = 纯自评，没有客观依据，沿用自评档位判对错的旧口径。
   const ans = (S.full && S.full.answer) || '';
   const correct = rev
-    ? (g >= 3 ? 1 : 0)
+    ? (S.chosen ? (revAnsweredRight(S) ? 1 : 0) : (g >= 3 ? 1 : 0))
     : ((S.chosen && String(S.chosen).toUpperCase() === String(ans).toUpperCase()) ? 1 : 0);
   const practiceMarkPromise = markPractice(S, [{ qid: c.qid, choice: S.chosen || '', correct, timeout: 0, ms: dur, pos: S.idx + 1 }]);
   if (rev && first) {
@@ -4998,11 +5013,15 @@ async function doGrade(g, opt) {
   S._grading = false;
   if (rev) {
     rec.g = g; rec.ms = dur;
-    if (gr && typeof gr.interval === 'number') rec.iv = gr.interval;
+    // 与 rev-tip 同口径：记本次到期日（due_days），而不是纯 SM-2 的 interval
+    if (typeof dueDays === 'number') rec.iv = dueDays;
     else if (typeof rec.iv !== 'number') rec.iv = null;
     if (!opt.quiet) toast((first ? '✓ 已记「' : '↻ 已改「') + gradeLabel(g) + '」');
     saveSession();
     syncRevGrade();
+    // 注意：这里不重取四档天数。改评走服务端「还原快照 + 重新评级」，
+    // 四个档位的可选结果与首次评级前那份表完全一致（c.review_intervals 就是它），
+    // 评完再问一次反而会拿到「在当前状态下再评一次」的重复倍率，数字偏大。
     if (first && S.reviewTarget && S.reviewCount >= S.reviewTarget) {
       await finishTargetReview(S);
       return;

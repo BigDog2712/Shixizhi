@@ -45,7 +45,8 @@ def ensure(c):
         status TEXT DEFAULT 'new', ease REAL DEFAULT 2.5, interval INTEGER DEFAULT 0,
         repetitions INTEGER DEFAULT 0, lapses INTEGER DEFAULT 0, due TEXT, last_review TEXT,
         correct INTEGER DEFAULT 0, wrong INTEGER DEFAULT 0, wb_status TEXT DEFAULT 'active',
-        wb_streak INTEGER DEFAULT 0, last_choice TEXT, PRIMARY KEY(qid, user_id));
+        wb_streak INTEGER DEFAULT 0, last_choice TEXT, ans_streak INTEGER DEFAULT 0,
+        PRIMARY KEY(qid, user_id));
     CREATE TABLE IF NOT EXISTS reviews(
         id INTEGER PRIMARY KEY AUTOINCREMENT, qid TEXT, user_id TEXT NOT NULL DEFAULT 'u1',
         grade INT, ts TEXT, interval_before INT, interval_after INT, ease REAL,
@@ -83,13 +84,14 @@ def ensure(c):
             wrong INTEGER DEFAULT 0,
             wb_status TEXT DEFAULT 'active',
             wb_streak INTEGER DEFAULT 0,
+            ans_streak INTEGER DEFAULT 0,
             PRIMARY KEY(qid, user_id)
         );
         """)
         c.execute(f"""INSERT INTO srs_v2(qid,user_id,status,ease,interval,repetitions,lapses,due,
-                        last_review,correct,wrong,wb_status,wb_streak)
+                        last_review,correct,wrong,wb_status,wb_streak,ans_streak)
                       SELECT qid,'{DEFAULT_UID}',status,ease,interval,repetitions,lapses,due,
-                        last_review,correct,wrong,'active',0 FROM srs""")
+                        last_review,correct,wrong,'active',0,0 FROM srs""")
         c.execute("DROP TABLE srs")
         c.execute("ALTER TABLE srs_v2 RENAME TO srs")
         c.execute("CREATE INDEX IF NOT EXISTS idx_srs_user ON srs(user_id)")
@@ -103,6 +105,10 @@ def ensure(c):
     # 最近一次作答选项（导出错题本时展示「你的答案」）
     if not has_col(c, "srs", "last_choice"):
         c.execute("ALTER TABLE srs ADD COLUMN last_choice TEXT")
+    # 客观对错连击（复习时连对为正、连错为负，0 = 未作答/未判定）
+    # 只用于「本次到期日」的倍率，不写回 interval，与 wb_streak 语义不同
+    if not has_col(c, "srs", "ans_streak"):
+        c.execute("ALTER TABLE srs ADD COLUMN ans_streak INTEGER DEFAULT 0")
 
     # ---------- reviews：加 user_id / timeout ----------
     if not has_col(c, "reviews", "user_id"):

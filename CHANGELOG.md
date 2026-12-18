@@ -49,6 +49,52 @@
 
 - 同步版本号 `20261217h → 20261218a` 与测试；新增 `tests/test_study_time_fix.py` 纳入测试集。
 
+### 追加（构建号 shixizhi-1.0.0-preview.20261218b）：复习间隔奖惩（答对拉长 / 答错缩短）+ 复习答题页去掉「这题没做」按钮 + 答题圆角恢复
+
+#### 更新说明（应用内公告原文）
+
+```
+新增：复习时选对选项会拉长下次复习间隔（首次答对约 1.25 倍），选错则缩短（约 0.6 倍），不选选项只评掌握程度时间隔不变；连续答对越多次倍率越温和，连续答错则再提前一档；
+优化：复习答题页去掉「这题没做」按钮，想先核对答案只用「直接看答案与解析（按 0）」一个入口，不再有两个重复按钮；
+修复：选项答题的对错现在会实时反映到四个掌握程度按钮上的天数上，选完就能看到答对奖励或答错惩罚后的天数，不用等评完才变；答题界面的选项与掌握程度按钮圆角恢复正常，重新和卡片一样圆润，不再是接近直角的方框。
+刷新页面即可生效。
+```
+
+#### 改动
+
+##### 复习间隔奖惩（A 方案：乘数只进到期日，不写回 interval）
+
+- 需求口径：复习时「选项答对 / 答错」与四档掌握程度自评是两件事，互不覆盖——自评照旧走 SM-2，客观对错只在算出的间隔上给奖惩；完全可以选择选项直接自评（倍率 1.0，间隔不变）。
+- A 方案（用户确认）：`interval` 始终是纯 SM-2 值（只由四档自评决定）；客观对错倍率只乘在**本次到期日 `due_days`** 上，不写回 `interval`。写回会与 `ease × GROW_FACTOR` 链式相乘造成复利（10→31→90→243 天），并污染掌握度分桶（`mastery_bucket` 按 `interval` 分）与到期排序里「逾期天数 ÷ 间隔」的分母。
+- 带符号连击 `ans_streak`（`srs` 新列，`INTEGER DEFAULT 0`）：答对正数累加（负数归 1）、答错负数累减（正数归 -1）、没选选项原样不动；即连对与连错各自计档，换向从 1 重新起算。
+- 倍率表（`sm2.py`）：答对首答 ×1.25、连对 2 次 ×1.15、连对 3 次 ×1.08、连对 ≥4 次 ×1.05（`ANSWER_RIGHT_MULT` / `ANSWER_RIGHT_MAX_MULT`）；答错首答 ×0.60、连错 ≥2 次 ×0.50（`ANSWER_WRONG_MULT` / `ANSWER_WRONG_MIN_MULT`）；没选选项 ×1.0。
+- 答错且自评 ≥ 困难（3/4/5）：不承认 SM-2 的增长——以原间隔 `cur`（为 0 时退回新算出的 `interval`）乘倍率重新起算到期日，并把虚高的 `interval` 收回 `min(interval, due_days)`；到期日绝不超过原间隔。答错且自评忘记（1）：照旧走忘记分支，另扣 `ANSWER_WRONG_EASE_PENALTY = 0.15` 的 ease（下限 1.3）；答错但自评 ≥3 时不再按 SM-2 公式加 ease，堵住「答错还选熟悉反而 ease +0.1」的漏洞。
+- 封顶：`MAX_INTERVAL = 365` 同时约束 `interval` 与 `due_days`，`due_days` 下限 1（今日题今日不复习）。
+- 服务端：`review_interval_table(uid, state, cfg, answer=None, streak=0)` 改为返回 `due_days`（用户看到的「N 天后」是下次该复习的时间；不传 `answer` 时等价旧行为）；新增 `question_answer()` / `judge_choice()` 判客观对错；`/api/review/intervals` 接受 `answer=right|wrong` 并带出 `s.ans_streak`；`_apply_grade` 判对错、读旧连击、调 `sm2.grade_state(..., answer=answer, streak=prev_streak)`，`srs` 更新补 `ans_streak`，`/api/grade` 响应回传新间隔字段。
+- 存储与迁移：`migrate_v2.py` 建表、`ensure_tables` 的 `cloud_srs` 定义补 `ans_streak INTEGER DEFAULT 0`，并 `ALTER TABLE cloud_srs ADD COLUMN ans_streak` 兜底老库升级；`_SRS_SNAP`、快照 / 云同步读写、`purge_untouched_progress`、导出导入全部带上 `ans_streak`；改评撤回（`grade_undo`）随快照一起回滚。
+- 前端实时刷新：`static/app.js` 新增 `refreshReviewIntervals(S, c, 'right' | 'wrong')`，`doReveal` 在看答案前先按选项对错拉取四档天数并写回 `c.review_intervals`，再重绘选项与四档按钮——选完选项第一眼看到的就是奖惩后的天数，不必等评分；四档天数包在 `<span class="due" data-due="N">` 里，`doGrade` 改用 `gr.due_days`；评分说明文案改为「做对拉长间隔，做错缩短间隔，没做则间隔不变」。
+- 今日复习数口径顺带修正：`api_review_plan.today_n` 补 `AND IFNULL(date(last_review),'')<>?` 排除今天已复习的题，与 `/api/next?mode=review` 取题池同口径，总览「今日待复习」不再把刚复习完的题算进去。
+
+##### 去掉「这题没做」按钮
+
+- 复习答题页在「直接看答案与解析（按 0）」旁原有一个「⏭ 这题没做（按「忘记」记入复习）」按钮，两个入口做的事高度重叠：看答案不产生作答流水，跳过则按「忘记」写一次复习记录。用户实际只用前者，后者属于冗余入口，删除。
+- `static/app.js`：删除按钮 DOM 与 `#btn-skip` 的整段 `onclick` 处理器（内部走 `doGrade(1, {quiet:true})` 再 `toast('已跳过 …')`），提示文案由「点下面这行」改为「点下面的按钮」。`btn-skip` / 「这题没做」全仓已无残留引用。
+- 未改动同名的其他机制：`skip:1` 字段（模考未作答标记）、「还剩 N 题没做」的进度文案、「「没做」按「忘记」记一次」的评分说明，均属于复习评分/模考的另一套语义，保留原样。
+
+##### 答题圆角恢复
+
+- 根因：本轮主题配色重构由 `tmp-palette-redesign/build_css.py` 重建 `style.css`，脚本里 `cut(src, ":root{\n  color-scheme:light;", "h1,h2{font-family:var(--font-sans)", "")` 把后置的「学习工作台」`:root` 块整段删掉，而圆角变量 `--radius:14px; --radius-sm:8px;` 正好只定义在该块内。删掉后圆角回落到文首历史遗留的 `--radius:5px; --radius-sm:3px;`，选项与掌握程度按钮看起来接近直角。
+- 修法：把圆角收敛为**唯一一处定义**——文首 `:root` 直接写 `--radius:14px; --radius-sm:8px;`，`--radius-pill:99px` 不变，全文件不再有第二处 `--radius` 声明，避免同类删块再次踩空。
+- 暗色主题不单独覆盖 radius（`git show` 核对旧版同样如此），亮暗共用同一组值，行为与重构前等价。实测计算样式：`.opt` 8px、`.grade button` 8px、`.card` 14px。
+- 同步修 `tmp-palette-redesign/build_css.py` 的 `TOKENS` 常量为 14/8，防止脚本重跑再次把圆角打回 5/3。
+
+##### 版本与测试
+
+- 版本号沿用 `shixizhi-1.0.0-preview.20261218b`（`20261218b` 此前未上线过，公告并入同版而不另升 `20261218c`）：`static/index.html` 4 处版本串（含 `kg-app-ver` meta 与 3 处 `?v=`）、`static/app.js` 的 `APP_VER`、`server.py` 的 `APP_RELEASE_NOTES`、`tests/test_trend_module.py` 的 `EXPECTED_VER`、`tests/test_qbank_material_fix.py` 的版本断言。
+- `tests/test_trend_module.py::test_release_notes_describe_current_build` 由「恰好 4 行 + 固定关键词」改写为结构式校验：行数 2–5、每行前缀属「新增/优化/修复」、本次必须同时出现「优化：」与「修复：」、必含「这题没做」「圆角」「答对+间隔」「答错」「不变」「连续答对/连击」、末行固定为「刷新页面即可生效。」、正文不得出现 `server.py` / `app.js` / `style.css`，且公告原文必须逐字出现在本文件中。
+- `tests/test_sm2_intervals.py` 由 6 项扩展到 22 项：新增带符号连击 `ans_streak`（累加 / 翻转 / None 不动 / `grade_state` 回传）、倍率表逐档（答对 1.25→1.15→1.08→1.05、答错 0.60→0.50、None 恒 1.0）、A 方案不变量（`interval` 与选项对错无关、答对拉长 `due`、答错缩短并收回 `interval` 且不超过原间隔、ease 惩罚只在低档）、封顶与下限（365 天封顶、`due_days >= 1` 穷举）。
+- `tests/test_p2_runtime.py::GradeConfirmationTest` 的 `doGrade` 夹具补 `revAnsweredRight` 桩（评分失败重试用例只测确认流程，不关心客观对错）。
+
 ## re1.2.0 — 2026-12-18
 
 ### 追加（构建号 shixizhi-1.0.0-preview.20261217h）：各模块正确率趋势改版（模块排行 + 单模块趋势、时间范围与自定义合并）

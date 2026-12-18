@@ -30,7 +30,7 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261218a"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261218b"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
 TODAY = "2026-12-17"
@@ -132,23 +132,33 @@ class TrendStaticContractTest(unittest.TestCase):
     def test_release_notes_describe_current_build(self):
         notes = _release_notes()
         lines = [ln for ln in notes.split("\n") if ln.strip()]
-        self.assertEqual(len(lines), 4, "三段式（新增/优化/修复）+ 刷新提示")
-        self.assertTrue(lines[0].startswith("新增："))
-        self.assertTrue(lines[1].startswith("优化："))
-        self.assertTrue(lines[2].startswith("修复："))
-        # 本次发布（20261218a）汇总公告：悬浮窗 + 错题复习 + 配色 + 趋势 + 排序 + 解析计时
-        for kw in ("悬浮窗", "错题复习", "8 个色系", "3 档", "24 种", "墨色"):
-            self.assertIn(kw, lines[0])
-        for kw in ("正确率趋势", "排序", "逾期", "正确率矩阵", "报告"):
-            self.assertIn(kw, lines[1])
-        for kw in ("看解析", "迁移"):
-            self.assertIn(kw, lines[2])
-        self.assertEqual(lines[-1], "刷新页面即可生效。")
+        self.assertGreaterEqual(len(lines), 2, "至少一条正文 + 刷新提示")
+        self.assertLessEqual(len(lines), 5)
+        body, tail = lines[:-1], lines[-1]
+        for ln in body:
+            self.assertTrue(ln.startswith(("新增：", "优化：", "修复：")),
+                            "正文每行必须以新增 / 优化 / 修复开头：%r" % ln[:12])
+        self.assertTrue(any(ln.startswith("优化：") for ln in body), "本次改动必须用「优化：」说明")
+        self.assertTrue(any(ln.startswith("修复：") for ln in body), "本次改动必须用「修复：」说明")
+        # 本次发布（20261218b）：复习间隔奖惩 + 复习页去掉「这题没做」按钮 + 答题页圆角恢复
+        self.assertTrue(any("这题没做" in ln for ln in body))
+        self.assertTrue(any("圆角" in ln for ln in body))
+        # 复习间隔奖惩（A 方案）：答对拉长、答错缩短、没选不变，且实时反映到四档天数
+        self.assertTrue(any("答对" in ln and "间隔" in ln for ln in body),
+                        "公告必须说明答对会拉长复习间隔")
+        self.assertTrue(any("答错" in ln for ln in body), "公告必须说明答错会缩短复习间隔")
+        self.assertTrue(any("不变" in ln for ln in body),
+                        "公告必须说明没有选择选项时间隔不变")
+        self.assertTrue(any("连续答对" in ln or "连击" in ln for ln in body),
+                        "公告必须说明连续答对的倍率会逐级收敛")
+        self.assertEqual(tail, "刷新页面即可生效。")
         self.assertNotIn("server.py", notes)
         self.assertNotIn("app.js", notes)
+        self.assertNotIn("style.css", notes)
         # 公告与 CHANGELOG 首段一致；历史构建的趋势说明也保留在日志里
         changelog = CHANGELOG_MD.read_text(encoding="utf-8")
         self.assertIn(notes.strip(), changelog, "CHANGELOG 必须收录与 APP_RELEASE_NOTES 一致的公告原文")
+        self.assertIn("shixizhi-1.0.0-preview.20261218b", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261217h", changelog)
 

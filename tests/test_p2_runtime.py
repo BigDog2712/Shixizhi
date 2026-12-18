@@ -249,6 +249,8 @@ const document = { getElementById: () => null };
 // 「揭晓答案后 0.3 秒内不接评分」的防误触闸门由外层提供，这里放开以便测评分流程本身
 const gradeReady = () => true;
 const markPractice = () => events.push(['mark']);
+// 复习模式下 doGrade 会用 revAnsweredRight 按客观对错记 workbench 正误；本用例测的是评分确认流程
+const revAnsweredRight = () => false;
 const refreshSide = () => {};
 const saveSession = () => {};
 const syncRevGrade = () => {};

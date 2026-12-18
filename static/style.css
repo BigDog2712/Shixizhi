@@ -150,8 +150,8 @@
   /* 空间：4pt 节奏 */
   --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:20px; --s6:24px; --s8:32px; --s10:40px; --s12:48px;
 
-  --radius:5px;
-  --radius-sm:3px;
+  --radius:14px;
+  --radius-sm:8px;
   --radius-pill:99px;
   /* 纸感：阴影只用于真正浮起的层，且极淡 */
   --shadow:none;

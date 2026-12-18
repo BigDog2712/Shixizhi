@@ -188,7 +188,7 @@ def _snapshot_one_account(uid, snapshot_date=None, prune=True):
     connection = sqlite3.connect(USERS_DB_PATH, timeout=30)
     connection.row_factory = sqlite3.Row
     specs = {
-        "srs": "SELECT qid,status,ease,interval,repetitions,lapses,due,last_review,correct,wrong,wb_status,wb_streak,last_choice FROM srs WHERE user_id=?",
+        "srs": "SELECT qid,status,ease,interval,repetitions,lapses,due,last_review,correct,wrong,wb_status,wb_streak,last_choice,ans_streak FROM srs WHERE user_id=?",
         "reviews": "SELECT qid,grade,ts,interval_before,interval_after,ease,timeout FROM reviews WHERE user_id=?",
         "notes": "SELECT qid,text,updated FROM notes WHERE user_id=?",
         "favorites": "SELECT qid,added FROM favorites WHERE user_id=?",
@@ -746,7 +746,7 @@ def purge_untouched_progress(uid=None, dry=True):
             db().execute("""UPDATE srs SET status='new', ease=2.5, interval=0,
                                    repetitions=0, lapses=0, due=NULL, last_review=NULL,
                                    correct=0, wrong=0, wb_status='active', wb_streak=0,
-                                   last_choice=NULL
+                                   last_choice=NULL, ans_streak=0
                               WHERE qid=? AND user_id=?""", (qid, u))
             # 只删「批量补写」的那笔：grade<=1，且不属于复习组
             db().execute("""DELETE FROM reviews
@@ -1446,7 +1446,7 @@ def _read_ns(prefix, uid_col, uid):
     uid_col 为该命名空间的账号列名（本地为 user_id，云端为 uid）。"""
     return {
         "srs": q_all(f"""SELECT qid,status,ease,interval,repetitions,lapses,due,last_review,
-                                correct,wrong,wb_status,wb_streak,last_choice
+                                correct,wrong,wb_status,wb_streak,last_choice,ans_streak
                          FROM {prefix}srs WHERE {uid_col}=?""", (uid,)),
         "reviews": q_all(f"""SELECT id,qid,grade,ts,interval_before,interval_after,ease,timeout
                            FROM {prefix}reviews WHERE {uid_col}=?""", (uid,)),
@@ -1468,12 +1468,12 @@ def _write_ns(prefix, uid_col, uid, data):
         for r in (data.get("srs") or []):
             db().execute(f"""INSERT OR REPLACE INTO {prefix}srs
                 (qid,{uid_col},status,ease,interval,repetitions,lapses,due,last_review,
-                 correct,wrong,wb_status,wb_streak,last_choice)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 correct,wrong,wb_status,wb_streak,last_choice,ans_streak)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (r["qid"], uid, r.get("status", "new"), r.get("ease", 2.5), r.get("interval", 0),
                  r.get("repetitions", 0), r.get("lapses", 0), r.get("due"), r.get("last_review"),
                  r.get("correct", 0), r.get("wrong", 0), r.get("wb_status", "active"),
-                 r.get("wb_streak", 0), r.get("last_choice")))
+                 r.get("wb_streak", 0), r.get("last_choice"), r.get("ans_streak", 0)))
         db().execute(f"DELETE FROM {prefix}reviews WHERE {uid_col}=?", (uid,))
         for r in (data.get("reviews") or []):
             db().execute(f"""INSERT OR REPLACE INTO {prefix}reviews
@@ -1833,7 +1833,7 @@ def ensure_tables():
         lapses INTEGER DEFAULT 0, due TEXT, last_review TEXT,
         correct INTEGER DEFAULT 0, wrong INTEGER DEFAULT 0,
         wb_status TEXT DEFAULT 'active', wb_streak INTEGER DEFAULT 0,
-        last_choice TEXT, PRIMARY KEY(qid, uid));
+        last_choice TEXT, ans_streak INTEGER DEFAULT 0, PRIMARY KEY(qid, uid));
     CREATE TABLE IF NOT EXISTS cloud_reviews(
         id INTEGER PRIMARY KEY AUTOINCREMENT, qid TEXT, uid TEXT NOT NULL,
         grade INT, ts TEXT, interval_before INT, interval_after INT, ease REAL,
@@ -1852,6 +1852,12 @@ def ensure_tables():
     CREATE INDEX IF NOT EXISTS idx_cloud_srs ON cloud_srs(uid);
     CREATE INDEX IF NOT EXISTS idx_cloud_rev ON cloud_reviews(uid);
     """)
+    # 老库升级：cloud_srs 补「客观对错连击」列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）
+    try:
+        db().execute("ALTER TABLE cloud_srs ADD COLUMN ans_streak INTEGER DEFAULT 0")
+        db().commit()
+    except Exception:
+        pass
 
 
 # ---------- 管理员唯一：只认库里已有的管理员，绝不自动新建 ----------
@@ -1908,9 +1914,9 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：学习时长悬浮窗改为全透明两行小字（今日「已学 xxmin」+ 当前做题 / 复习 / 看解析时长与彩点），支持拖动并可在「设置 → 外观」开关；复习页新增「错题复习」，把做错过的题（含已掌握的题）按 15 题一组重新过一遍，可按模块与大类缩小范围；界面配色改为 8 个色系 × 3 档墨色（清 / 雅 / 浓）共 24 种，纸面、墨字与边框保持稳定；\n"
-"优化：各模块正确率趋势改为「模块排行 + 单模块趋势图」，支持全部时间 / 本月 / 自定义日期与按日或每 2–31 天合并，中间没练的日子不再打断趋势线；到期复习按「逾期比例 → 错误率 → 间隔短」排序，更该先巩固的题排在前面；对错选项、标签、答题卡、练习报告与正确率矩阵统一跟随主题语义色，切换任意色系都能一眼分清对错；\n"
-"修复：从今日回溯、模考记录与练习报告打开解析，学习时长都会正确计入「看解析」；旧版九档配色升级后会自动迁移到相近的新档位，不会重置为默认色。\n"
+APP_RELEASE_NOTES = ("新增：复习时选对选项会拉长下次复习间隔（首次答对约 1.25 倍），选错则缩短（约 0.6 倍），不选选项只评掌握程度时间隔不变；连续答对越多次倍率越温和，连续答错则再提前一档；\n"
+"优化：复习答题页去掉「这题没做」按钮，想先核对答案只用「直接看答案与解析（按 0）」一个入口，不再有两个重复按钮；\n"
+"修复：选项答题的对错现在会实时反映到四个掌握程度按钮上的天数上，选完就能看到答对奖励或答错惩罚后的天数，不用等评完才变；答题界面的选项与掌握程度按钮圆角恢复正常，重新和卡片一样圆润，不再是接近直角的方框。\n"
 "刷新页面即可生效。")
 
 
@@ -2038,17 +2044,22 @@ def review_preferences(uid):
     return {"daily_limit": daily_limit, "intervals": intervals}
 
 
-def review_interval_table(uid, state, cfg=None):
+def review_interval_table(uid, state, cfg=None, answer=None, streak=0):
     """四档间隔预览（复习档位条上的「N 天后」）。
 
     必须在每次渲染时现算：卡片是会话开始时抓的，用户可能隔了很久才回来，
     这期间评分、改评、管理员重算都会改变进度。旧版把算好的表塞进卡片一路带着走，
     结果是「已经修好了，界面上还是旧数字」（困难比一般远）。
     cfg 可传入已取好的 (pacing, intervals)，批量时避免重复查库。
+
+    answer/streak 是这门选的客观对错与既有连击：传了就在「本次到期天数」上乘倍率
+    （答对拉长、答错缩短），不传（None）等价旧行为，四档数字与过去完全一致。
+    返回的是 due_days 而不是 interval —— 用户看到的「N 天后」是下次该复习的时间。
     """
     pacing, intervals = cfg or (get_user_setting(uid, "review_pacing", "std") or "std",
                                 review_preferences(uid)["intervals"])
-    return {str(grade): sm2.grade_state(state, grade, pacing, intervals)["interval"]
+    return {str(grade): sm2.grade_state(state, grade, pacing, intervals,
+                                       answer=answer, streak=streak)["due_days"]
             for grade in (1, 3, 4, 5)}
 
 
@@ -2100,6 +2111,31 @@ def workspace_preferences(uid, day):
 def resolve_qid(qid_int):
     r = q_one("SELECT qid FROM qdb.questions WHERE id=?", (qid_int,))
     return r["qid"] if r else None
+
+
+def question_answer(qid_text):
+    """取题库里的正确答案（大写去空白）。取不到返回 None。
+
+    用于复习时判「客观对错」：只有客观对错才决定间隔倍率，掌握程度仍由用户自评。
+    """
+    if not qid_text:
+        return None
+    try:
+        r = q_one("SELECT answer FROM qdb.questions WHERE qid=?", (str(qid_text),))
+    except Exception:
+        return None
+    if not r:
+        return None
+    ans = (r["answer"] or "").strip().upper()
+    return ans or None
+
+
+def judge_choice(choice, answer):
+    """选项 vs 答案 → True(对) / False(错) / None(没作答，不计倍率)。"""
+    ch = (choice or "").strip().upper()
+    if not ch or not answer:
+        return None
+    return ch == answer
 
 
 def discarded_qids(uid):
@@ -4970,7 +5006,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST API ----------
     _SRS_SNAP = ("status", "ease", "interval", "repetitions", "lapses", "due",
-                 "last_review", "correct", "wrong", "wb_status", "wb_streak", "last_choice")
+                 "last_review", "correct", "wrong", "wb_status", "wb_streak", "last_choice",
+                 "ans_streak")
 
     def _apply_grade(self, eqid, grade, uid=DEFAULT_UID, timeout=0, choice=None, gid=""):
         """写入一次评分。含错题本状态机：连续 2 次自评「一般/熟悉」自动移出错题本。
@@ -4985,7 +5022,12 @@ class Handler(BaseHTTPRequestHandler):
         prev = {k: st[k] for k in self._SRS_SNAP}
         pacing = get_user_setting(uid, "review_pacing", "std") or "std"
         review_cfg = review_preferences(uid)
-        new = sm2.grade_state(st, grade, pacing, review_cfg["intervals"])
+        # 客观对错（选了选项才有）只乘在「本次到期日」上，不写回 interval；
+        # 没选选项时 answer=None，四档数字与旧行为逐档一致。
+        answer = judge_choice(choice, question_answer(eqid))
+        prev_streak = st["ans_streak"] or 0
+        new = sm2.grade_state(st, grade, pacing, review_cfg["intervals"],
+                              answer=answer, streak=prev_streak)
         correct = 1 if grade >= 3 else 0
         wrong_now = (st["wrong"] or 0) + (0 if correct else 1)
         streak = st["wb_streak"] or 0
@@ -5000,10 +5042,11 @@ class Handler(BaseHTTPRequestHandler):
                 wb = "active"                  # 又答错/遗忘 → 回到待重练
         db().execute("""UPDATE srs SET status=?,ease=?,interval=?,repetitions=?,lapses=?,due=?,
                         last_review=?, correct=correct+?, wrong=wrong+?, wb_status=?, wb_streak=?,
-                        last_choice=COALESCE(?,last_choice)
+                        last_choice=COALESCE(?,last_choice), ans_streak=?
                         WHERE qid=? AND user_id=?""",
                      (new["status"], new["ease"], new["interval"], new["repetitions"], new["lapses"],
-                      new["due"], now(), correct, 0 if correct else 1, wb, streak, choice, eqid, uid))
+                      new["due"], now(), correct, 0 if correct else 1, wb, streak, choice,
+                      new.get("ans_streak", 0), eqid, uid))
         cur = db().execute("""INSERT INTO reviews(qid,user_id,grade,ts,interval_before,interval_after,ease,timeout,gid)
                         VALUES(?,?,?,?,?,?,?,?,?)""",
                      (eqid, uid, grade, now(), before, new["interval"], new["ease"],
@@ -5036,7 +5079,8 @@ class Handler(BaseHTTPRequestHandler):
         if not prev:
             return None
         db().execute("""UPDATE srs SET status=?,ease=?,interval=?,repetitions=?,lapses=?,due=?,
-                        last_review=?,correct=?,wrong=?,wb_status=?,wb_streak=?,last_choice=?
+                        last_review=?,correct=?,wrong=?,wb_status=?,wb_streak=?,last_choice=?,
+                        ans_streak=?
                         WHERE qid=? AND user_id=?""",
                      tuple(prev.get(k) for k in self._SRS_SNAP) + (eqid, uid))
         db().execute("DELETE FROM reviews WHERE id=?", (int(last["id"]),))
@@ -5252,7 +5296,8 @@ class Handler(BaseHTTPRequestHandler):
             if not prev:
                 continue
             db().execute("""UPDATE srs SET status=?,ease=?,interval=?,repetitions=?,lapses=?,due=?,
-                            last_review=?,correct=?,wrong=?,wb_status=?,wb_streak=?,last_choice=?
+                            last_review=?,correct=?,wrong=?,wb_status=?,wb_streak=?,last_choice=?,
+                            ans_streak=?
                             WHERE qid=? AND user_id=?""",
                          tuple(prev.get(k) for k in self._SRS_SNAP) + (qid, uid))
             db().execute("DELETE FROM reviews WHERE id=?", (int(rev["id"]),))
@@ -5542,9 +5587,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True, "text": text, "updated": ts if text else ""})
 
     def api_review_intervals(self, p):
-        """批量现算四档间隔（复习会话恢复时用）。快照里带过来的旧数字一律作废。"""
+        """批量现算四档间隔（复习会话恢复时用）。快照里带过来的旧数字一律作废。
+
+        带 answer=right/wrong 表示「这题刚选完选项，客观对错已知」：只在本次到期天数上
+        乘倍率（答对拉长、答错缩短），interval 仍是纯 SM-2 值。不带则等价旧行为。
+        """
         uid = need_uid(p.get("token"))
         raw = p.get("ids")
+        answer = {"right": True, "wrong": False}.get((p.get("answer") or "").strip().lower())
         ids = []
         if isinstance(raw, list):
             for x in raw[:120]:
@@ -5558,14 +5608,16 @@ class Handler(BaseHTTPRequestHandler):
                    review_preferences(uid)["intervals"])
             for ch in _chunks(ids, 100):
                 for r in q_all("""SELECT q.id id, s.status st, s.interval iv, s.repetitions rp,
-                                         s.ease ea, s.lapses lp
+                                         s.ease ea, s.lapses lp, s.ans_streak ast
                                     FROM qdb.questions q
                                     LEFT JOIN srs s ON s.qid = q.qid AND s.user_id = ?
                                    WHERE q.id IN (%s)""" % ",".join("?" * len(ch)),
                                 (uid, *ch)):
                     out[str(r["id"])] = review_interval_table(uid, {
                         "status": r["st"], "interval": r["iv"], "repetitions": r["rp"],
-                        "ease": r["ea"], "lapses": r["lp"]}, cfg)
+                        "ease": r["ea"], "lapses": r["lp"],
+                        "ans_streak": r["ast"] or 0}, cfg,
+                        answer=answer, streak=r["ast"] or 0)
         return self._send(200, {"tables": out})
 
     def api_fav(self, p):
@@ -5633,7 +5685,7 @@ class Handler(BaseHTTPRequestHandler):
                 out["errors"].append("%s: %s" % (key, e))
 
         dump("srs", "SELECT qid,status,ease,interval,repetitions,lapses,due,last_review,"
-                    "correct,wrong,wb_status,wb_streak,last_choice FROM srs WHERE user_id=?")
+                    "correct,wrong,wb_status,wb_streak,last_choice,ans_streak FROM srs WHERE user_id=?")
         dump("reviews", "SELECT qid,grade,ts,interval_before,interval_after,ease,timeout "
                         "FROM reviews WHERE user_id=?")
         dump("notes", "SELECT qid,text,updated FROM notes WHERE user_id=?")
@@ -5662,7 +5714,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "不是本应用导出的备份文件"})
         n = {k: 0 for k in ("srs", "reviews", "notes", "favorites", "doubt", "discarded", "exam", "study_time")}
         cols = ("status", "ease", "interval", "repetitions", "lapses", "due", "last_review",
-                "correct", "wrong", "wb_status", "wb_streak", "last_choice")
+                "correct", "wrong", "wb_status", "wb_streak", "last_choice", "ans_streak")
         with _LOCK:
             c = db()
             for r in data.get("srs") or []:
@@ -5802,8 +5854,12 @@ class Handler(BaseHTTPRequestHandler):
         rows = q_all(f"""SELECT due, COUNT(*) n FROM srs WHERE user_id=? AND {LIVE}
                         AND due IS NOT NULL AND due > ?
                         GROUP BY due""", (uid, t))
-        today_n = q_one(f"SELECT COUNT(*) n FROM srs WHERE user_id=? AND {LIVE} AND due<=?",
-                        (uid, t))["n"]
+        # 与 /api/next?mode=review 完全同口径：到期（due<=today）且今天还没复习过。
+        # 少了后半句会让总览「今日待复习」把刚复习完的题继续算进去，和实际可抽池对不上。
+        today_n = q_one(f"""SELECT COUNT(*) n FROM srs
+                            WHERE user_id=? AND {LIVE} AND due<=?
+                              AND IFNULL(date(last_review),'')<>?""",
+                        (uid, t, t))["n"]
         plan = {r["due"]: r["n"] for r in rows}
         review_cfg = review_preferences(uid)
         completed_today = q_one("""SELECT COUNT(*) n FROM practice_items it
