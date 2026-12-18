@@ -1914,9 +1914,8 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：复习时选对选项会拉长下次复习间隔（首次答对约 1.25 倍），选错则缩短（约 0.6 倍），不选选项只评掌握程度时间隔不变；连续答对越多次倍率越温和，连续答错则再提前一档；\n"
-"优化：复习答题页去掉「这题没做」按钮，想先核对答案只用「直接看答案与解析（按 0）」一个入口，不再有两个重复按钮；\n"
-"修复：选项答题的对错现在会实时反映到四个掌握程度按钮上的天数上，选完就能看到答对奖励或答错惩罚后的天数，不用等评完才变；答题界面的选项与掌握程度按钮圆角恢复正常，重新和卡片一样圆润，不再是接近直角的方框。\n"
+APP_RELEASE_NOTES = ("优化：练习顶栏左侧只留题号与对错数字，今日已学并入右侧计时胶囊；\n"
+"修复：答题页不再显示独立学习时长浮窗，计时目标复习不再显示重复进度卡。\n"
 "刷新页面即可生效。")
 
 
@@ -6542,7 +6541,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send(500, {"error": "恢复失败：%s" % e})
 
-    PREFS_KEYS = ("limits", "limitOn", "theme", "fontscale", "focus", "navfit", "floatOn",
+    PREFS_KEYS = ("limits", "limitOn", "theme", "fontscale", "focus", "navfit",
                   "answerMode", "readw", "sessionSize", "rmouse", "seen")
 
     def api_workspace(self, p):

@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261218b';
+const APP_VER = 'shixizhi-1.0.0-preview.20261218d';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -72,7 +72,6 @@ function setViewAs(uid, name) {
   // 顶栏 / 侧栏立刻跟着切换：退出查看或切人时不用等下一次路由
   try { renderCoachShell(); } catch (e) { }
   try { renderNav(); syncWorkspaceSignature(); } catch (e) { }
-  try { stFloatRender(); } catch (e) { }   // 代看时隐藏我的学习时长悬浮窗，退出后再显示
 }
 /* 代看时侧栏只留「看数据」的入口：答题类（练习/复习/模考）、设置、陪伴者本身都收起来，
    避免点进去一个注定不能用的页面。 */
@@ -2751,6 +2750,12 @@ async function startSession(cfg) {
   ensureGid(state.session);        // 后台建组（失败只是这组不进回溯，不影响答题）
 }
 
+/* 计时复习顶栏只有「已复习 / 目标」两个数字，完整口径走 title 与读屏文案 */
+function ppReviewHint(S) {
+  const n = Math.max(0, +S.reviewCount || 0);
+  return `已复习 ${n} 题${S.reviewTarget ? ` / 目标 ${S.reviewTarget} 题` : ''}`;
+}
+
 function renderCard() {
   captureInk();                       // 换题前先把上一题的笔迹收进本次答题的笔迹表
   const S = state.session; const c = S.queue[S.idx];
@@ -2780,17 +2785,23 @@ function renderCard() {
   // 复习可以来回跳题，进度看「已评几题」而不是「走到第几题」，否则跳回上一题进度条会倒退
   const revN = isRev(S) ? S.queue.filter(x => { const r = (S.rev || {})[x.id]; return r && r.g; }).length : 0;
   const doneN = deferred ? S.queue.filter(x => S.answers[x.id]).length : (isRev(S) ? revN : S.idx);
+  // 顶栏只留数字：位置看「3/20」，练习的「对 · 错」靠绿红区分；全部文字口径挪进 title / aria-label，
+  // 这样窄屏不会把题号挤成两行，右边计时胶囊也让得出宽度。
   const ppStat = deferred
-    ? `<span class="mode-badge deferred">先答后对</span> 已答 <b>${doneN}</b> / ${S.queue.length}`
-    : `<span class="mode-badge">边答边对</span> 本次对 <b style="color:var(--ok)">${S.tally.right}</b> 错 <b style="color:var(--bad)">${S.tally.wrong}</b>${S.timeoutN ? ` &nbsp;·&nbsp; <b style="color:var(--warn)">超时 ${S.timeoutN}</b>` : ''}`;
-  // 复习顶栏压短一行（复习条只留「第 x / n 题 · 已评 n / n」），把空间让给下面的答题卡
+    ? `<b>${doneN}</b>/${S.queue.length}`
+    : `<b style="color:var(--ok)">${S.tally.right}</b> · <b style="color:var(--bad)">${S.tally.wrong}</b>`;
   const isExam = S.mode === 'exam';
-  const ppLabel = isExam ? `模拟考试 · ${esc((S.examMeta || {}).title || '')}` : (MODE_LABEL[S.mode] || '练习');
+  const examTitle = String((S.examMeta || {}).title || '');
+  const ppHint = isRev(S)
+    ? (S.reviewDurationMs || S.reviewTarget
+      ? ppReviewHint(S)
+      : `第 ${S.idx + 1} 题 / 共 ${S.queue.length} 题 · 已评 ${revN} / ${S.queue.length} 题`)
+    : `第 ${S.idx + 1} 题 / 共 ${S.queue.length} 题 · ${isExam ? `模拟考试${examTitle ? ' · ' + examTitle : ''}` : (deferred ? '先答后对' : '边答边对')}${deferred ? ` · 已答 ${doneN} / ${S.queue.length} 题` : ` · 本次对 ${S.tally.right} 错 ${S.tally.wrong}`}${S.timeoutN ? ` · 超时 ${S.timeoutN}` : ''}`;
   const ppTxt = isRev(S)
-    ? (S.reviewDurationMs || S.reviewTarget ? `<span id="pp-stat">已复习 <b>${Math.max(0, +S.reviewCount || 0)}</b>${S.reviewTarget ? ` / ${S.reviewTarget}` : ''} 题</span>` : `第 ${S.idx + 1} / ${S.queue.length} 题 &nbsp;·&nbsp; <span id="pp-stat">已评 <b>${revN}</b> / ${S.queue.length}</span>`)
-    : `第 ${S.idx + 1} / ${S.queue.length} 题 &nbsp;·&nbsp; ${ppLabel} &nbsp;·&nbsp; <span id="pp-stat">${ppStat}</span>`;
+    ? (S.reviewDurationMs || S.reviewTarget ? `<span id="pp-stat">${Math.max(0, +S.reviewCount || 0)}/${S.reviewTarget || S.queue.length}</span>` : `${S.idx + 1}/${S.queue.length} &nbsp;·&nbsp; <span id="pp-stat">${revN}/${S.queue.length}</span>`)
+    : `${S.idx + 1}/${S.queue.length} &nbsp;·&nbsp; <span id="pp-stat">${ppStat}</span>`;
   app.innerHTML = `
-  <div class="progress session-progress${isRev(S) ? ' rev-progress' : ''}${S.reviewDurationMs || S.reviewTarget ? ' timed-review' : ''}"><div class="pp-main"><span id="pp-txt">${ppTxt}</span>
+  <div class="progress session-progress${isRev(S) ? ' rev-progress' : ''}${S.reviewDurationMs || S.reviewTarget ? ' timed-review' : ''}"><div class="pp-main"><span id="pp-txt" title="${esc(ppHint)}"><span aria-hidden="true">${ppTxt}</span><span class="sr-only" id="pp-sr">${esc(ppHint)}</span></span>
     ${S.reviewDurationMs || S.reviewTarget ? '' : `<div class="pbar"><i id="pp-bar" style="width:${doneN / S.queue.length * 100}%"></i></div>`}</div>
     <div class="pp-side">
       ${isRev(S) ? `<div class="rev-nav">
@@ -2801,7 +2812,7 @@ function renderCard() {
       <button class="pp-home pp-quit" id="pp-quit" type="button" title="放弃本组：结束练习，回溯保留已放弃记录">✕<span class="pp-lbl"> 放弃</span></button>
       ${isExam ? `<button class="exam-left" id="exam-left-box" type="button" title="模考剩余时间：到时自动交卷"><b id="exam-left">--:--</b><small>剩余</small></button>` : ''}
       ${isRev(S) && S.reviewDurationMs ? `<button class="exam-left" id="review-left-box" type="button" title="复习计时：到时结束本轮"><b id="review-left">--:--</b><small>剩余</small></button>` : ''}
-      <button class="qtimer" id="qtimer" type="button" title="左键单击这里可暂停计时"><span id="qt-icon" aria-hidden="true">⏱</span><b id="qt-now">0:00</b><small>/ <span id="qt-all">0:00</span></small><span class="qt-hint" id="qt-hint"></span></button>
+      <button class="qtimer" id="qtimer" type="button" title="左键单击这里可暂停计时"><span id="qt-icon" aria-hidden="true">⏱</span><b id="qt-now">0:00</b><small>/ <span id="qt-all">0:00</span></small><span class="qt-hint" id="qt-hint"></span>${!VIEWAS && !isRev(S) && !isExam ? '<small class="qt-today" id="qt-today" hidden><span aria-hidden="true">· <span class="qt-today-label">已学 </span><span id="qt-today-value"></span></span><span class="sr-only" id="qt-today-text"></span></small>' : ''}</button>
       <div id="ctime-box"></div>
     </div></div>
   ${isRev(S) ? revSheetHtml() : ''}
@@ -4813,7 +4824,11 @@ function toggleRevFold(force) {
    已评的题按档位着色、当前题高亮，点任意题号直接跳过去（跳过去还能改掌握程度）。
    手机端一屏放不下，CSS 里整块隐藏（.rev-deck），靠顶栏的上一题 / 下一题换题。 */
 function revSheetHtml() {
-  const S = state.session; if (!S) return '';
+  const S = state.session;
+  return S && (S.reviewDurationMs || S.reviewTarget) ? '' : revAnswerSheetHtml(S);
+}
+function revAnswerSheetHtml(S) {
+  if (!S) return '';
   const rec = S.rev || {};
   const n = S.queue.length;
   let revN = 0;
@@ -4827,11 +4842,12 @@ function revSheetHtml() {
     const t = g ? '已记「' + gradeLabel(g) + '」' : (r.rev ? '已看解析，未评档' : '未评档');
     return `<button type="button" class="${cls.join(' ')}" data-rev-i="${i}" title="第 ${i + 1} 题 · ${t}">${i + 1}</button>`;
   }).join('');
-  return `<div class="sheet-card rev-sheet rev-deck${S.reviewDurationMs || S.reviewTarget ? ' timed-review-deck' : ''}" id="rev-deck">
-    <div class="rev-deck-head"><b>${S.reviewDurationMs || S.reviewTarget ? '复习进度' : '答题卡'}</b><span class="sub rev-sheet-count">${S.reviewDurationMs || S.reviewTarget ? `已复习 ${Math.max(0, +S.reviewCount || 0)}${S.reviewTarget ? ` / ${S.reviewTarget}` : ''} 题` : `已评 ${revN} / ${n}`}</span></div>
+  return `<div class="sheet-card rev-sheet rev-deck" id="rev-deck">
+    <div class="rev-deck-head"><b>答题卡</b><span class="sub rev-sheet-count">已评 ${revN} / ${n}</span></div>
     <div class="exam-nav rev-deck-nav">${dots}</div>
   </div>`;
 }
+
 function bindRevSheet(scope) {
   if (!scope) return;
   scope.querySelectorAll('[data-rev-i]').forEach(b => b.onclick = () => revGoto(+b.dataset.revI));
@@ -4839,10 +4855,10 @@ function bindRevSheet(scope) {
 /* 记完/改完档位后就地刷新答题卡的颜色与计数，不重建 DOM（否则按钮事件会丢） */
 function syncRevSheet() {
   const S = state.session; if (!S || !isRev(S)) return;
-  const box = document.querySelector('.rev-sheet'); if (!box) return;
+  const box = document.querySelector('.rev-sheet');
   const rec = S.rev || {};
   let revN = 0;
-  box.querySelectorAll('[data-rev-i]').forEach(b => {
+  if (box) box.querySelectorAll('[data-rev-i]').forEach(b => {
     const i = +b.dataset.revI;
     const c = S.queue[i]; if (!c) return;
     const r = rec[c.id] || {};
@@ -4854,12 +4870,11 @@ function syncRevSheet() {
     b.classList.toggle('cur', i === S.idx);
     b.title = `第 ${i + 1} 题 · ${g ? '已记「' + gradeLabel(g) + '」' : (r.rev ? '已看解析，未评档' : '未评档')}`;
   });
-  const cnt = box.querySelector('.rev-sheet-count');
+  const cnt = box && box.querySelector('.rev-sheet-count');
   if (cnt) cnt.textContent = S.reviewDurationMs || S.reviewTarget
     ? `已复习 ${Math.max(0, +S.reviewCount || 0)}${S.reviewTarget ? ` / ${S.reviewTarget}` : ''} 题`
     : `已评 ${revN} / ${S.queue.length}`;
-  const stat = document.getElementById('pp-stat');
-  if (stat && (S.reviewDurationMs || S.reviewTarget)) stat.innerHTML = `已复习 <b>${Math.max(0, +S.reviewCount || 0)}</b>${S.reviewTarget ? ` / ${S.reviewTarget}` : ''} 题`;
+
 }
 
 /* 复习：跳到指定题号（答题卡点号用）。走与「下一题」同一套结算规则。 */
@@ -4944,8 +4959,14 @@ function syncRevProgress() {
   const revN = S.queue.filter(x => { const r = (S.rev || {})[x.id]; return r && r.g; }).length;
   const st = document.getElementById('pp-stat');
   if (st) st.innerHTML = S.reviewDurationMs || S.reviewTarget
-    ? `已复习 <b>${Math.max(0, +S.reviewCount || 0)}</b>${S.reviewTarget ? ` / ${S.reviewTarget}` : ''} 题`
-    : `已评 <b>${revN}</b> / ${S.queue.length}`;
+    ? `${Math.max(0, +S.reviewCount || 0)}/${S.reviewTarget || S.queue.length}`
+    : `${revN}/${S.queue.length}`;
+  const hint = S.reviewDurationMs || S.reviewTarget
+    ? ppReviewHint(S)
+    : `第 ${S.idx + 1} 题 / 共 ${S.queue.length} 题 · 已评 ${revN} / ${S.queue.length} 题`;
+  const sr = document.getElementById('pp-sr'), ptxt = document.getElementById('pp-txt');
+  if (sr) sr.textContent = hint;
+  if (ptxt) ptxt.title = hint;
   const bar = document.getElementById('pp-bar');
   if (bar) bar.style.width = (revN / n * 100).toFixed(2) + '%';
   syncRevSheet();                       // 答题卡上的题号颜色 / 已评计数跟着更新
@@ -5234,6 +5255,7 @@ function startClock() {
   if (S.reviewEnded) { clockPause(S); return; }
   clockResume(S);                  // 进入答题 / 换题 / 从别的页面回来都自动继续
   tickClock();
+  qtLoadToday();
   CLOCK_TIMER = setInterval(tickClock, 500);
 }
 function stopClock() {
@@ -5292,7 +5314,7 @@ const ST_ANALYSIS_ROUTES = new Set(['#/detail', '#/browse', '#/kadian', '#/doubt
 const ST = {
   acc: { answer: 0, analysis: 0, review: 0 },
   sent: { answer: 0, analysis: 0, review: 0 },
-  last: 0, timer: null, sending: false, p: null, pack: null, syncSeq: 0,
+  last: 0, timer: null, sending: false, p: null, pack: null,
 };
 /* 答题页是否就在屏幕上：练习是就地渲染的，进入练习大多不改 hash
    （总览「继续上次刷题」、今日回溯「重做本组」都不改），所以不能只看 hash。
@@ -5341,18 +5363,14 @@ function stStep() {
 /* 常驻 1 秒心跳：该计时就累加，不该计时只把时间基准推后（不补算），
    这样在答题页 / 解析页 / 报告页之间来回切换都不会漏计或重复计。 */
 function stTick() {
-  if (!stShouldRun()) { ST.last = Date.now(); stFloatRender(); return; }
+  if (!stShouldRun()) { ST.last = Date.now(); return; }
   stStep();
   if (stPending() >= 10000) stFlush(false);
-  stFloatRender();
 }
 function stBoot() {
   if (ST.timer) return;
   ST.last = Date.now();
   ST.timer = setInterval(stTick, 1000);
-  stFloatBoot();
-  stFloatRender();
-  stPrime();
 }
 /* 手机浏览器省电时会把 setInterval 节流到 30–60 秒一次，只靠心跳记账会漏一大截。
    用户每按一次键 / 点一下屏幕都顺手结一次账，交互越密集误差越小。 */
@@ -5391,8 +5409,9 @@ function stFlush(keepalive, force) {
   // 请求挂死（弱网 / 后端卡住）不能把后续上报全堵住：15 秒没回就当失败，增量留着下轮重发
   const AC = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   const timer = AC ? setTimeout(() => { try { AC.abort(); } catch (e) { } }, 15000) : null;
+  const token = tok();
   const opt = { method: 'POST', keepalive: !!keepalive, headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ms: pack.ms, parts: pack.parts, rid: pack.rid, token: tok() }) };
+                body: JSON.stringify({ ms: pack.ms, parts: pack.parts, rid: pack.rid, token }) };
   if (AC) opt.signal = AC.signal;
   ST.p = fetch(withU('/api/study-time'), opt).then(r => (r && r.ok) ? r.json() : null).then(j => {
     if (j && j.ok) {
@@ -5400,26 +5419,50 @@ function stFlush(keepalive, force) {
       ST.pack = null;                       // 已确认落库，下一轮重新算增量
     }
     if (j && typeof j.today_ms === 'number') {
-      ST.syncSeq = (ST.syncSeq || 0) + 1;   // 记下这是最新一次服务端口径，晚到的旧响应不能覆盖
       ST.todayMs = j.today_ms; ST.totalMs = j.total_ms || 0;
       ST.todayParts = j.today_parts || null;
-      stFloatRender();
+      qtAcceptToday(token, j.today_ms);
     }
   }).catch(() => { /* 网络失败 / 超时：pack 留着，下次用同一个 rid 重发 */ })
     .then(() => { if (timer) clearTimeout(timer); ST.sending = false; ST.p = null; });
   return ST.p;
 }
-/* 进页面先取一次服务端今日时长：悬浮窗一打开就是准数，不用等第一次上报 */
-function stPrime() {
-  if (!ME || !tok() || VIEWAS || isTeacher()) return;
-  const seq = ST.syncSeq || 0;
-  POST('/api/study-time', { ms: 0 }).then(j => {
-    if (!j || typeof j.today_ms !== 'number') return;
-    if (j.ok && (ST.syncSeq || 0) !== seq) return;   // 期间已有更新的上报回执，丢弃这份旧数
-    ST.todayMs = j.today_ms; ST.totalMs = j.total_ms || 0;
-    ST.todayParts = j.today_parts || null;
-    stFloatRender();
-  }).catch(() => { });
+// 胶囊只显示已确认的今日总时长；沿用现有记账回执，不把待确认增量重复加进去。
+let qtToday = null;
+function qtTodayKey(token) { return token + '|' + new Date().toDateString(); }
+function qtPaintToday(ms) {
+  const box = document.getElementById('qt-today');
+  if (!box) return;
+  box.hidden = !Number.isFinite(ms);
+  if (box.hidden) return;
+  const n = Math.max(0, Math.floor(ms / 60000));
+  const h = Math.floor(n / 60), m = n % 60;
+  document.getElementById('qt-today-value').textContent = n ? (h ? `${h}h${m ? `${m}m` : ''}` : `${m}m`) : (ms > 0 ? '<1m' : '0m');
+  document.getElementById('qt-today-text').textContent = '今日已学 ' + (h ? `${h} 小时${m ? ` ${m} 分钟` : ''}` : (n || !ms ? `${m} 分钟` : '不到 1 分钟'));
+}
+function qtLoadToday() {
+  if (VIEWAS || !document.getElementById('qt-today')) return;
+  const token = tok(); if (!token) return;
+  const key = qtTodayKey(token);
+  if (!qtToday || qtToday.key !== key) qtToday = { key, ms: null, loading: false };
+  const item = qtToday;
+  qtPaintToday(item.ms);
+  if (item.loading || Number.isFinite(item.ms)) return;
+  item.loading = true;
+  fetch(withU('/api/study-time/stat?days=1'), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(data => {
+    if (qtToday !== item || VIEWAS || qtTodayKey(tok()) !== key || Number.isFinite(item.ms)) return;
+    if (data && data.ok && data.today && Number.isFinite(data.today.ms)) {
+      item.ms = data.today.ms;
+      qtPaintToday(item.ms);
+    }
+  }).catch(() => {}).finally(() => { item.loading = false; });
+}
+function qtAcceptToday(token, ms) {
+  if (VIEWAS || !token || token !== tok() || !Number.isFinite(ms)) return;
+  const key = qtTodayKey(token);
+  if (!qtToday || qtToday.key !== key) qtToday = { key, ms: null, loading: false };
+  qtToday.ms = ms;
+  qtPaintToday(ms);
 }
 /* 把手上未上报的时长送出去并等它落库（总览 / 统计页取数前调用，保证卡片数字当场就是准的） */
 async function stSettle() {
@@ -5427,132 +5470,6 @@ async function stSettle() {
     try { await stFlush(false, true); } catch (e) { }
     if (!ST.sending) break;
   }
-}
-/* ---------- 学习时长悬浮窗：全透明两行小条（已学总时长 + 当前任务） ----------
-   · 上行「已学 83min」：今日学习总时长，没有圆点、只到分钟（向下取整）；数值 = 服务端已确认的
-     today_ms + 本机还没上报的增量，每秒刷新，满一分钟才跳变；
-   · 下行：当前正在计的那一段（做题 / 复习 / 看解析）的时长，前面圆点按任务换色：
-     做题橙、复习蓝、看解析绿；不在计时（暂停 / 后台 / 非学习页）时圆点变灰；
-   · 整条全透明（无底色、无边框，只在文字下做毛玻璃 + 纸色光晕），按住可拖到任意位置，
-     位置记在 localStorage；默认贴视口右侧偏上（避开拇指、底部导航与按钮），方向键可微调；
-   · 在「设置 → 外观」可关闭（kg_float_on），代看别人数据时自动隐藏。 */
-const FLOAT_ON_KEY = 'kg_float_on';
-const FLOAT_POS_KEY = 'kg_study_float_pos';
-let STF = null;
-function isFloatOn() {
-  try { return localStorage.getItem(FLOAT_ON_KEY) !== '0'; } catch (e) { return true; }
-}
-function setFloatOn(on) {
-  try { localStorage.setItem(FLOAT_ON_KEY, on ? '1' : '0'); } catch (e) { }
-  document.getElementById('st-float')?.setAttribute('aria-checked', String(on));
-  if (STF) stFloatRender();
-  if (typeof cloudSchedule === 'function') cloudSchedule();
-}
-function stFmtMin(ms) { return Math.max(0, Math.floor((ms || 0) / 60000)) + 'min'; }
-function stLive() {
-  const pend = {}, parts = {}, base = ST.todayParts || {};
-  let totalPend = 0;
-  Object.keys(ST.acc).forEach(k => {
-    const d = Math.max(0, Math.round((ST.acc[k] || 0) - (ST.sent[k] || 0)));
-    pend[k] = d; totalPend += d;
-    parts[k] = Math.max(0, +base[k] || 0) + d;
-  });
-  return { today: Math.max(0, +(ST.todayMs || 0)) + totalPend, parts };
-}
-function stFloatClamp(x, y) {
-  const r = STF.root.getBoundingClientRect(), pad = 6;
-  const vw = document.documentElement.clientWidth, vh = window.innerHeight;
-  return { x: Math.min(Math.max(pad, x), Math.max(pad, vw - r.width - pad)),
-           y: Math.min(Math.max(pad, y), Math.max(pad, vh - r.height - pad)) };
-}
-function stFloatPlace(x, y, save) {
-  const p = stFloatClamp(x, y);
-  STF.root.style.left = p.x + 'px';
-  STF.root.style.top = p.y + 'px';
-  STF.root.style.right = 'auto';
-  if (save) { try { localStorage.setItem(FLOAT_POS_KEY, JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) })); } catch (e) { } }
-}
-function stFloatRestorePos() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(FLOAT_POS_KEY) || 'null');
-    if (saved && isFinite(saved.x) && isFinite(saved.y)) {
-      requestAnimationFrame(() => { if (STF) stFloatPlace(+saved.x, +saved.y, false); });
-    }
-  } catch (e) { }
-}
-function stFloatBindDrag(root) {
-  let drag = null;
-  root.addEventListener('pointerdown', e => {
-    if (e.button !== undefined && e.button !== 0) return;
-    const r = root.getBoundingClientRect();
-    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false };
-    try { root.setPointerCapture(e.pointerId); } catch (err) { }
-  });
-  root.addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
-    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;      // 轻触不抖位，起步 4px 才算拖动
-    if (!drag.moved) { drag.moved = true; root.classList.add('dragging'); }
-    stFloatPlace(drag.ox + dx, drag.oy + dy, false);
-  });
-  const end = e => {
-    if (!drag || (e && e.pointerId !== drag.id)) return;
-    if (drag.moved) {
-      const r = root.getBoundingClientRect();
-      stFloatPlace(r.left, r.top, true);
-      root.classList.remove('dragging');
-    }
-    drag = null;
-  };
-  root.addEventListener('pointerup', end);
-  root.addEventListener('pointercancel', end);
-  root.addEventListener('keydown', e => {
-    const d = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[e.key];
-    if (!d) return;
-    e.preventDefault();
-    const r = root.getBoundingClientRect();
-    stFloatPlace(r.left + d[0], r.top + d[1], true);
-  });
-  window.addEventListener('resize', () => {
-    if (!STF || !STF.root.style.left) return;
-    const r = STF.root.getBoundingClientRect();
-    stFloatPlace(r.left, r.top, false);
-  });
-}
-function stFloatBoot() {
-  if (STF || !document.body) return;
-  const root = document.createElement('aside');
-  root.id = 'kg-study-float';
-  root.className = 'kg-time-card';
-  root.tabIndex = 0;
-  root.setAttribute('role', 'status');
-  root.innerHTML = `<div class="v10-rows"><div class="v10-row v10-total"><span class="v10-lbl">已学</span><span class="v10-num" data-k="total">0min</span></div><div class="v10-row v10-task"><i class="v10-dot answer" aria-hidden="true"></i><span class="v10-num" data-k="task">0min</span></div></div>`;
-  document.body.appendChild(root);
-  STF = {
-    root,
-    total: root.querySelector('[data-k="total"]'),
-    task: root.querySelector('[data-k="task"]'),
-    dot: root.querySelector('.v10-dot'),
-  };
-  stFloatRestorePos();
-  stFloatBindDrag(root);
-}
-function stFloatRender() {
-  if (!STF) return;
-  if (VIEWAS || !ME || isTeacher() || !isFloatOn()) { STF.root.hidden = true; return; }
-  STF.root.hidden = false;
-  const live = stLive();
-  const k = stCurrentKind();                        // answer 做题 / review 复习 / analysis 看解析
-  const on = !document.hidden && stShouldRun();
-  STF.total.textContent = stFmtMin(live.today);
-  STF.task.textContent = stFmtMin(live.parts[k]);
-  STF.dot.className = 'v10-dot ' + k;
-  STF.root.classList.toggle('on', on);
-  const taskTxt = k === 'analysis' ? '看解析' : k === 'review' ? '复习' : '做题';
-  const stateTxt = on ? '正在计时' : (document.hidden ? '已切到后台' : '未在计时');
-  const tip = `已学 ${stFmtMin(live.today)} · 当前${taskTxt} ${stFmtMin(live.parts[k])} · ${stateTxt}（按住拖动，方向键微调）`;
-  STF.root.title = tip;
-  STF.root.setAttribute('aria-label', tip);
 }
 /* 时长展示：卡片里用带小号单位的形式，避免「1 小时 23 分」把大数字撑换行 */
 function durHtml(ms) {
@@ -7645,9 +7562,7 @@ async function viewSettings() {
         <button type="button" class="settings-switch" id="st-focus" role="switch" aria-labelledby="st-focus-title" aria-checked="false"></button></div>
       <div class="settings-toggle-row" id="st-navfit-row"><div><h3 id="st-navfit-title">收起桌面侧栏</h3><p class="sub">为内容区腾出空间 · Ctrl+B</p></div>
         <button type="button" class="settings-switch" id="st-navfit" role="switch" aria-labelledby="st-navfit-title" aria-checked="false"></button></div>
-      <div class="settings-toggle-row" id="st-float-row"><div><h3 id="st-float-title">学习时长悬浮窗</h3><p class="sub">在页面边缘显示「已学」总时长与当前任务时长，可拖动位置。</p></div>
-        <button type="button" class="settings-switch" id="st-float" role="switch" aria-labelledby="st-float-title" aria-checked="false"></button></div>
-    </div>
+      </div>
     </div>
   </section>
   <section class="settings-section" id="prefs-study" aria-label="学习">
@@ -7872,11 +7787,6 @@ async function viewSettings() {
   const nfb = document.getElementById('st-navfit');
   nfb.setAttribute('aria-checked', String(isNavFit()));
   nfb.onclick = () => setNavFit(!isNavFit());
-  const flbtn = document.getElementById('st-float');
-  if (flbtn) {
-    flbtn.setAttribute('aria-checked', String(isFloatOn()));
-    flbtn.onclick = () => setFloatOn(!isFloatOn());
-  }
   if (ME && ME.role === 'admin') initAdminSettings();
   initUserBackupSettings();
   try { renderTeacherBox(); } catch (e) { }   // 陪伴者督导：读我已绑定的陪伴者
@@ -9955,7 +9865,6 @@ function collectPrefs() {
     fontscale: getFont(),
     focus: isFocus() ? 1 : 0,
     navfit: isNavFit() ? 1 : 0,
-    floatOn: isFloatOn() ? 1 : 0,
     answerMode: getAnswerMode(),
     readw: getReadW(),
     sessionSize: loadSessionSize(),
@@ -9983,11 +9892,6 @@ function applyPrefs(d) {
     // 侧栏收起是纯界面状态：本机已明确设置过就以本机为准，避免刚收起就被账号旧值拉回
     if ((d.navfit === 0 || d.navfit === 1) && localStorage.getItem('kg_navfit') === null) {
       setNavFit(!!d.navfit);
-    }
-    if (d.floatOn === 0 || d.floatOn === 1) {
-      try { localStorage.setItem(FLOAT_ON_KEY, d.floatOn ? '1' : '0'); } catch (e) { }
-      document.getElementById('st-float')?.setAttribute('aria-checked', String(!!d.floatOn));
-      if (STF) stFloatRender();
     }
     if (d.readw && READW_ORDER.indexOf(d.readw) >= 0) { setReadW(d.readw); syncReadWSeg(); }
     if (+d.sessionSize >= 1) { try { localStorage.setItem(SESSION_SIZE_KEY, String(clampSessionSize(d.sessionSize))); } catch (e) { } }

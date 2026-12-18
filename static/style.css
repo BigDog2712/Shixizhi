@@ -92,9 +92,6 @@
   --viz-cat-6: oklch(48% 0.120 28);
   --viz-grid: var(--rule); --viz-grid-base: var(--rule-2);
   --viz-axis: var(--ink-3); --viz-cross: var(--rule-2);
-  --v10-answer: oklch(62% 0.14 58);
-  --v10-review: oklch(52% 0.115 255);
-  --v10-analysis: oklch(52% 0.085 150);
 
   /* 热力图 8 档：由当前墨色 + 纸面派生的单色顺序色阶 */
   --heat-0: var(--paper-2);
@@ -225,9 +222,6 @@ html[data-theme="dark"]{
   --viz-cat-4: oklch(70.1% 0.105 312);
   --viz-cat-5: oklch(66.1% 0.078 195);
   --viz-cat-6: oklch(71.5% 0.120 28);
-  --v10-answer: oklch(76% 0.14 60);
-  --v10-review: oklch(75% 0.11 250);
-  --v10-analysis: oklch(74% 0.09 150);
 
   --heat-0: oklch(27% 0.010 155);
   --glass-ambient: radial-gradient(ellipse 95% 58% at 12% 0%, color-mix(in oklch, var(--brand) 10%, var(--paper)) 0%, transparent 64%),
@@ -464,6 +458,9 @@ img[flag="tex"]{padding:0;border:0;background:transparent;border-radius:0}
 .qtimer.paused .qt-hint{display:inline}
 .qtimer b{color:var(--ink);font-weight:700}
 .qtimer small{color:var(--ink-3);font-size:11.5px;margin-left:2px}
+.qtimer .qt-today{margin-left:0;color:var(--ink-2)}
+.qtimer .qt-today[hidden]{display:none}
+@media(max-width:359px){.qtimer .qt-today{display:none}}
 /* 模拟考试剩余时间：红字胶囊，最后 5 分钟转成告警底色 */
 .exam-left{display:inline-flex;align-items:baseline;gap:4px;padding:4px 11px;border-radius:var(--radius-pill);
   background:color-mix(in srgb,var(--bad) 10%,transparent);border:1px solid color-mix(in srgb,var(--bad) 35%,transparent);
@@ -1167,6 +1164,8 @@ button, a, input[type="range"], .opt{ -webkit-tap-highlight-color:transparent }
   .pp-side{gap:6px}
   .pp-home{padding:4px 8px}
   .pp-home .pp-lbl{display:none}
+  /* 手机端仅显示紧凑时长，暂停时用原有图标和虚线边框提示。 */
+  .qt-today-label,.qtimer.paused:has(.qt-today) .qt-hint{display:none}
   .answer-viewport{max-height:calc(100dvh - 156px)}
   .answer-sheet{overflow-wrap:anywhere}
   .deferred-nav>.row{width:100%;display:grid;grid-template-columns:1fr 1fr}
@@ -1189,6 +1188,7 @@ button, a, input[type="range"], .opt{ -webkit-tap-highlight-color:transparent }
   .rp-actions{display:grid;grid-template-columns:1fr}
   .rp-actions .btn{min-width:0;width:100%}
 }
+
 
 /* ===== 暗色模式：公式图反相（卷面统一跟随纸墨 token） ===== */
 /* 行内公式图是「透明底 + 近黑字」的 webp（3.3 万张，全部单色，通道差 ≤1）：
@@ -1679,10 +1679,13 @@ html[data-theme="dark"] .tq-full .material img[flag="tex"]{
 .rev-progress .pbar{height:4px;margin-top:4px}
 @media(min-width:761px){.rev-deck ~ .answer-viewport{max-height:calc(100vh - 206px)}}
 @media(max-width:760px){.sheet-card.rev-deck{display:none}}
-/* 窄屏：答题卡已隐藏，顶栏只留「第 x / n 题」，避免和按钮挤成两行 */
+/* 窄屏复习：先给进度数字保留宽度，右侧控件实在放不下时才折行。 */
 @media(max-width:560px){
+  .rev-progress .pp-main{flex:1 0 auto}
   .rev-progress #pp-txt{white-space:nowrap}
-  .rev-progress #pp-stat{display:none}
+  .rev-progress .pp-side{min-width:0;flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;gap:4px}
+  .rev-progress .rev-nav{gap:4px}
+  .rev-progress #ctime-box:empty{display:none}
 }
 
 /* ===== 代看外壳（陪伴者以只读视角查看对方）=====
@@ -2171,7 +2174,6 @@ html[data-theme="dark"] .auth-mask{background:var(--app-bg)}
 .review-duration-field {min-width:150px}
 .review-start-actions .btn {min-height:42px}
 .session-progress.timed-review .pp-main {min-height:32px}
-.rev-deck.timed-review-deck .rev-deck-nav {display:none}
 .folio-study-metric small {font-size:.65em;font-weight:500;color:var(--folio-rail-muted)}
 .folio-study-progress {width:min(100%,7rem);height:3px;border-radius:4px;background:#ffffff36;overflow:hidden}
 .folio-study-progress i {display:block;height:100%;border-radius:inherit;background:currentColor}
@@ -3312,31 +3314,3 @@ html[data-theme="dark"] [data-palette-swatch="gray-3"]{--brand:oklch(72% 0.025 2
   .tr-opt input[type="date"],.tr-opt input[type="number"]{min-height:40px}
   .tr-retry{min-height:44px}
 }
-
-/* ===== 学习时长悬浮窗：全透明两行小条（挂 body，不随视图重绘） ===== */
-.kg-time-card{position:fixed;right:14px;top:calc(26dvh + env(safe-area-inset-top,0px));z-index:46;
-  box-sizing:border-box;padding:3px 5px;border:0;border-radius:6px;background:transparent;box-shadow:none;
-  color:var(--ink);font-size:10px;line-height:1.15;font-variant-numeric:tabular-nums;
-  -webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;
-  touch-action:none;cursor:grab;
-  text-shadow:0 0 3px color-mix(in oklch,var(--paper) 88%,transparent),0 0 6px color-mix(in oklch,var(--paper) 72%,transparent)}
-.kg-time-card[hidden]{display:none}
-.kg-time-card:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-.kg-time-card.dragging{cursor:grabbing}
-.v10-rows{display:flex;flex-direction:column;gap:2px;pointer-events:none}
-.v10-row{display:flex;align-items:center;gap:4px;font-size:10px;line-height:1.2;font-weight:680;color:var(--ink);letter-spacing:.01em;white-space:nowrap}
-.v10-lbl{font-size:10px;font-weight:600;color:var(--ink-3);letter-spacing:.02em}
-.v10-num{font-size:10px;font-weight:680;font-variant-numeric:tabular-nums}
-.v10-dot{flex:none;width:5px;height:5px;border-radius:50%}
-.v10-dot.answer{background:var(--v10-answer)}       /* 做题：橙 */
-.v10-dot.review{background:var(--v10-review)}     /* 复习：蓝 */
-.v10-dot.analysis{background:var(--v10-analysis)}   /* 看解析：绿 */
-.kg-time-card:not(.on) .v10-dot{background:var(--ink-3);opacity:.45}
-@media(max-width:767px){
-  .kg-time-card{right:10px;top:calc(68px + env(safe-area-inset-top,0px))}
-}
-@media(prefers-reduced-transparency:reduce){
-  .kg-time-card{text-shadow:none}
-}
-/* 设置 → 外观：学习时长悬浮窗开关单独占一行 */
-#st-float-row{grid-column:1/-1;border-inline-start:0;padding-inline-start:0;border-top:1px solid var(--rule);padding-top:15px}

@@ -30,7 +30,7 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261218b"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261218d"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
 TODAY = "2026-12-17"
@@ -140,17 +140,9 @@ class TrendStaticContractTest(unittest.TestCase):
                             "正文每行必须以新增 / 优化 / 修复开头：%r" % ln[:12])
         self.assertTrue(any(ln.startswith("优化：") for ln in body), "本次改动必须用「优化：」说明")
         self.assertTrue(any(ln.startswith("修复：") for ln in body), "本次改动必须用「修复：」说明")
-        # 本次发布（20261218b）：复习间隔奖惩 + 复习页去掉「这题没做」按钮 + 答题页圆角恢复
-        self.assertTrue(any("这题没做" in ln for ln in body))
-        self.assertTrue(any("圆角" in ln for ln in body))
-        # 复习间隔奖惩（A 方案）：答对拉长、答错缩短、没选不变，且实时反映到四档天数
-        self.assertTrue(any("答对" in ln and "间隔" in ln for ln in body),
-                        "公告必须说明答对会拉长复习间隔")
-        self.assertTrue(any("答错" in ln for ln in body), "公告必须说明答错会缩短复习间隔")
-        self.assertTrue(any("不变" in ln for ln in body),
-                        "公告必须说明没有选择选项时间隔不变")
-        self.assertTrue(any("连续答对" in ln or "连击" in ln for ln in body),
-                        "公告必须说明连续答对的倍率会逐级收敛")
+        self.assertTrue(any("题号与对错数字" in ln for ln in body))
+        self.assertTrue(any("今日已学并入右侧计时胶囊" in ln for ln in body))
+        self.assertTrue(any("计时目标复习不再显示重复进度卡" in ln for ln in body))
         self.assertEqual(tail, "刷新页面即可生效。")
         self.assertNotIn("server.py", notes)
         self.assertNotIn("app.js", notes)
