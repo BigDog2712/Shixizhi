@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261218d';
+const APP_VER = 'shixizhi-1.0.0-preview.20261218f';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -2800,6 +2800,7 @@ function renderCard() {
   const ppTxt = isRev(S)
     ? (S.reviewDurationMs || S.reviewTarget ? `<span id="pp-stat">${Math.max(0, +S.reviewCount || 0)}/${S.reviewTarget || S.queue.length}</span>` : `${S.idx + 1}/${S.queue.length} &nbsp;·&nbsp; <span id="pp-stat">${revN}/${S.queue.length}</span>`)
     : `${S.idx + 1}/${S.queue.length} &nbsp;·&nbsp; <span id="pp-stat">${ppStat}</span>`;
+  const answerChanged = app.querySelector('#answer-viewport')?.dataset.qid !== String(c.id);
   app.innerHTML = `
   <div class="progress session-progress${isRev(S) ? ' rev-progress' : ''}${S.reviewDurationMs || S.reviewTarget ? ' timed-review' : ''}"><div class="pp-main"><span id="pp-txt" title="${esc(ppHint)}"><span aria-hidden="true">${ppTxt}</span><span class="sr-only" id="pp-sr">${esc(ppHint)}</span></span>
     ${S.reviewDurationMs || S.reviewTarget ? '' : `<div class="pbar"><i id="pp-bar" style="width:${doneN / S.queue.length * 100}%"></i></div>`}</div>
@@ -2812,7 +2813,7 @@ function renderCard() {
       <button class="pp-home pp-quit" id="pp-quit" type="button" title="放弃本组：结束练习，回溯保留已放弃记录">✕<span class="pp-lbl"> 放弃</span></button>
       ${isExam ? `<button class="exam-left" id="exam-left-box" type="button" title="模考剩余时间：到时自动交卷"><b id="exam-left">--:--</b><small>剩余</small></button>` : ''}
       ${isRev(S) && S.reviewDurationMs ? `<button class="exam-left" id="review-left-box" type="button" title="复习计时：到时结束本轮"><b id="review-left">--:--</b><small>剩余</small></button>` : ''}
-      <button class="qtimer" id="qtimer" type="button" title="左键单击这里可暂停计时"><span id="qt-icon" aria-hidden="true">⏱</span><b id="qt-now">0:00</b><small>/ <span id="qt-all">0:00</span></small><span class="qt-hint" id="qt-hint"></span>${!VIEWAS && !isRev(S) && !isExam ? '<small class="qt-today" id="qt-today" hidden><span aria-hidden="true">· <span class="qt-today-label">已学 </span><span id="qt-today-value"></span></span><span class="sr-only" id="qt-today-text"></span></small>' : ''}</button>
+      <button class="qtimer" id="qtimer" type="button" title="左键单击这里可暂停计时"><span id="qt-icon" aria-hidden="true">⏱</span><b id="qt-now">0:00</b><small>/ <span id="qt-all">0:00</span></small><span class="qt-hint" id="qt-hint"></span>${!VIEWAS && !isExam ? '<small class="qt-today" id="qt-today" hidden><span aria-hidden="true">· <span class="qt-today-label">已学 </span><span id="qt-today-value"></span></span><span class="sr-only" id="qt-today-text"></span></small>' : ''}</button>
       <div id="ctime-box"></div>
     </div></div>
   ${isRev(S) ? revSheetHtml() : ''}
@@ -2845,7 +2846,7 @@ function renderCard() {
       <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.6h14"/><path d="M12 5.6v13"/><path d="M9 18.6h6"/></svg>
     </button>
   </div>
-  <div class="answer-viewport" id="answer-viewport"><div class="answer-sheet" id="answer-sheet">
+  <div class="answer-viewport" id="answer-viewport" data-qid="${esc(String(c.id))}"><div class="answer-sheet" id="answer-sheet">
   <div class="qhead">
     <span class="tag">${esc(c.module)}/${esc(c.category)}</span>
     <span class="tag">${esc(c.region || '?')} ${esc(c.year || '')}</span>
@@ -2914,6 +2915,7 @@ function renderCard() {
   if (isExam) startExamCountdown();
   if (isRev(S) && S.reviewDurationMs) startReviewCountdown();
   if (revNeedFull) revFetchFull(S, revNeedFull);
+  if (answerChanged) window.scrollTo(0, 0);
 }
 
 /* ---------- 模拟考试倒计时：到点提示，允许完成后手动交卷 ----------
@@ -3423,9 +3425,10 @@ function initAnswerDrawing() {
 
   const setZoom = (next, x, y) => {
     const old = scale; scale = Math.min(3, Math.max(.5, next));
-    sheet.style.transform = `scale(${scale})`;
+    viewport.classList.toggle('ink-zoomed', scale > 1);
+    sheet.style.transform = scale === 1 ? '' : `scale(${scale})`;
     if (zoomLabel) zoomLabel.textContent = Math.round(scale * 100) + '%';
-    if (x != null) { viewport.scrollLeft = (viewport.scrollLeft + x) * scale / old - x; viewport.scrollTop = (viewport.scrollTop + y) * scale / old - y; }
+    if (x != null && scale > 1) { viewport.scrollLeft = (viewport.scrollLeft + x) * scale / old - x; viewport.scrollTop = (viewport.scrollTop + y) * scale / old - y; }
   };
   const resize = () => {
     const w = Math.max(1, sheet.clientWidth), h = Math.max(1, sheet.scrollHeight);
@@ -4889,9 +4892,6 @@ async function revGoto(i) {
     S.idx = i;
     renderCard();
     saveSession();
-    const vp = document.getElementById('answer-viewport');
-    if (vp && vp.scrollTo) vp.scrollTo({ top: 0 });
-    else window.scrollTo({ top: 0 });
   } finally { S._revNav = false; }
 }
 

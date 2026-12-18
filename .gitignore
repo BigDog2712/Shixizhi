@@ -14,7 +14,9 @@ kaogong.db
 # ---------- 题库配图 90-图片/ 随仓库提供（单文件小、总量大，走普通 git） ----------
 
 # ---------- Python ----------
+# Offline tools are grouped under tools/; generated caches remain ignored.
 __pycache__/
+tools/**/__pycache__/
 *.py[cod]
 *.egg-info/
 .venv/

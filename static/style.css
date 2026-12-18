@@ -252,7 +252,10 @@ html[data-theme="dark"]{
 }
 
 
+/* 恢复全站盒模型：声明的尺寸包含内边距和边框。 */
+*{box-sizing:border-box}
 html,body{margin:0;height:100%}
+html[data-theme="dark"]{color-scheme:dark}
 body{
   font-family:var(--font-sans);
   background:var(--app-bg);background-attachment:fixed;
@@ -487,7 +490,9 @@ img[flag="tex"]{padding:0;border:0;background:transparent;border-radius:0}
 .fab-title{font-size:12px;font-weight:700;color:var(--ink-2);letter-spacing:.04em}
 .fab-row{display:flex;gap:8px}
 .fab-row .btn{flex:1;justify-content:center;min-height:34px}
-.answer-viewport{position:relative;overflow:auto;max-height:calc(100vh - 150px);overscroll-behavior:contain;border-radius:var(--radius-sm);touch-action:pan-x pan-y}
+.answer-viewport{position:relative;border-radius:var(--radius-sm);touch-action:pan-x pan-y}
+/* 原尺寸随页面滚动；仅放大后才启用画布自己的平移视口。 */
+.answer-viewport.ink-zoomed{overflow:auto;max-height:calc(100dvh - 150px);overscroll-behavior:contain}
 .answer-sheet{position:relative;transform-origin:top left;background:var(--surface);color:var(--ink);border:1px solid var(--rule-2);border-radius:4px;padding:28px 32px;min-height:440px;box-shadow:var(--shadow-lift)}
 .answer-sheet .tag{color:var(--ink-2);background:var(--paper-2)}
 .answer-sheet .qhead{border-bottom:1px solid var(--rule);padding-bottom:12px}
@@ -1139,11 +1144,14 @@ button, a, input[type="range"], .opt{ -webkit-tap-highlight-color:transparent }
   .draw-hint{display:none}
   .draw-fab{display:flex;position:fixed;right:14px;bottom:calc(18px + env(safe-area-inset-bottom,0px));
     z-index:60;flex-direction:column;align-items:center;gap:10px}
-  .fab-btn{width:46px;height:46px;border-radius:50%;border:1px solid var(--rule-2);
-    background:var(--surface);color:var(--ink);font-size:19px;line-height:1;
-    display:flex;align-items:center;justify-content:center;box-shadow:var(--shadow-lift);
+  .fab-btn{width:46px;height:46px;padding:0;flex:none;border-radius:50%;border:1px solid var(--rule-2);
+    background:var(--surface);color:var(--ink);line-height:1;
+    display:grid;place-items:center;box-shadow:var(--shadow-lift);
     cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:manipulation;
     transition:background .16s var(--ease),color .16s var(--ease),border-color .16s var(--ease)}
+  .fab-btn > svg{display:block;width:17px;height:17px}
+  /* 编辑笔记时让画笔控件让开输入区，退出编辑后恢复。 */
+  #app:has(.answer-sheet .note-box textarea:focus) .draw-fab{visibility:hidden}
   .fab-btn[aria-pressed="true"]{background:var(--brand);color:var(--on-brand);border-color:var(--brand)}
   .fab-btn:active{transform:scale(.94)}
   .fab-panel{position:absolute;right:0;bottom:calc(100% + 10px);width:min(76vw,262px);
@@ -1153,7 +1161,7 @@ button, a, input[type="range"], .opt{ -webkit-tap-highlight-color:transparent }
   .fab-panel .draw-color-swatch{width:28px;height:28px;min-width:28px}
   .fab-panel .draw-setting{font-size:12.5px;justify-content:space-between}
   .fab-panel .draw-setting input[type="range"]{width:120px}
-  .answer-viewport{max-height:calc(100dvh - 168px)}
+  .answer-viewport.ink-zoomed{max-height:calc(100dvh - 168px)}
 }
 
 @media(max-width:560px){
@@ -1166,7 +1174,7 @@ button, a, input[type="range"], .opt{ -webkit-tap-highlight-color:transparent }
   .pp-home .pp-lbl{display:none}
   /* 手机端仅显示紧凑时长，暂停时用原有图标和虚线边框提示。 */
   .qt-today-label,.qtimer.paused:has(.qt-today) .qt-hint{display:none}
-  .answer-viewport{max-height:calc(100dvh - 156px)}
+  .answer-viewport.ink-zoomed{max-height:calc(100dvh - 156px)}
   .answer-sheet{overflow-wrap:anywhere}
   .deferred-nav>.row{width:100%;display:grid;grid-template-columns:1fr 1fr}
   .deferred-nav>.row .btn{min-width:0;padding-inline:10px}
@@ -1677,7 +1685,7 @@ html[data-theme="dark"] .tq-full .material img[flag="tex"]{
 .sheet-card.rev-deck .exam-dot{width:28px;height:28px;font-size:12px}
 .rev-progress{margin-bottom:10px;font-size:12.5px}
 .rev-progress .pbar{height:4px;margin-top:4px}
-@media(min-width:761px){.rev-deck ~ .answer-viewport{max-height:calc(100vh - 206px)}}
+@media(min-width:761px){.rev-deck ~ .answer-viewport.ink-zoomed{max-height:calc(100dvh - 206px)}}
 @media(max-width:760px){.sheet-card.rev-deck{display:none}}
 /* 窄屏复习：先给进度数字保留宽度，右侧控件实在放不下时才折行。 */
 @media(max-width:560px){
@@ -2046,7 +2054,7 @@ html[data-theme="dark"] .auth-mask{background:var(--app-bg)}
   #sidebar .top-actions .theme-btn{min-width:42px;min-height:42px}
   #sidebar .top-actions .user-chip{width:44px;height:44px}
   #sidebar #nav,#sidebar #nav-toggle{display:none}
-  #app{padding:16px 12px calc(var(--phone-nav-height) + env(safe-area-inset-bottom,0px) + 12px)}
+  #app{padding:16px 12px calc(var(--phone-nav-height) + env(safe-area-inset-bottom,0px) + 20px)}
   #mobile-nav{position:fixed;inset:auto 0 0;z-index:35;display:flex;min-height:var(--phone-nav-height);padding:3px max(4px,env(safe-area-inset-right,0px)) calc(3px + env(safe-area-inset-bottom,0px)) max(4px,env(safe-area-inset-left,0px));border-top:1px solid var(--rule);background:var(--sidebar-bg)}
   #mobile-nav a{display:flex;flex:1 1 0;min-width:0;min-height:48px;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--ink-2);text-decoration:none;font-size:.7rem;font-weight:650;line-height:1.25;white-space:nowrap}
   .mobile-nav-icon{position:relative;display:grid;place-items:center;width:42px;height:24px;border-radius:12px}
@@ -2055,7 +2063,7 @@ html[data-theme="dark"] .auth-mask{background:var(--app-bg)}
   #mobile-nav .nav-due,#mobile-nav .nav-dot{position:absolute;top:-3px;right:-4px}
   html[data-focus="1"] #sidebar,html[data-focus="1"] #mobile-nav,#layout:has(#qtimer) #mobile-nav,#layout:has(#qtimer) #sidebar{display:none}
   #layout:has(#qtimer) #app,html[data-focus="1"] #app{padding-bottom:18px}
-  #layout:has(#qtimer) .answer-viewport{max-height:calc(100dvh - 128px)}
+  #layout:has(#qtimer) .answer-viewport.ink-zoomed{max-height:calc(100dvh - 128px)}
   #layout:has(#qtimer) .draw-fab{bottom:calc(12px + env(safe-area-inset-bottom,0px))}
   #layout:has(.modal-mask) #mobile-nav{display:none}
   body:has(input:is([type="text"],[type="number"],[type="search"],:not([type])):focus,textarea:focus) #mobile-nav{display:none}
@@ -3300,9 +3308,10 @@ html[data-theme="dark"] [data-palette-swatch="gray-3"]{--brand:oklch(72% 0.025 2
 @media (max-width:820px){
   .folio-trend{padding:12px 12px 11px}
   .tr-body{grid-template-columns:1fr}
-  .tr-list{flex-direction:row;overflow:auto;border-right:0;border-bottom:1px solid var(--rule);padding:0 0 10px;
-    gap:4px;justify-content:flex-start;min-height:0}
-  .tr-item{grid-template-columns:7px minmax(0,1fr) auto;min-width:126px;padding:6px 8px}
+  .tr-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-right:0;
+    border-bottom:1px solid var(--rule);padding:0 0 8px;gap:4px;min-height:0}
+  .tr-item{grid-template-columns:7px minmax(0,1fr) auto;min-width:0;padding:6px 8px}
+  .tr-item .nm{white-space:normal;overflow-wrap:anywhere}
   .tr-item .rk{display:none}
   .tr-range{margin-left:0}
   .tr-foot .k{white-space:normal}

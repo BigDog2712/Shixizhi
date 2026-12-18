@@ -30,7 +30,7 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261218d"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261218f"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
 TODAY = "2026-12-17"
@@ -140,9 +140,10 @@ class TrendStaticContractTest(unittest.TestCase):
                             "正文每行必须以新增 / 优化 / 修复开头：%r" % ln[:12])
         self.assertTrue(any(ln.startswith("优化：") for ln in body), "本次改动必须用「优化：」说明")
         self.assertTrue(any(ln.startswith("修复：") for ln in body), "本次改动必须用「修复：」说明")
-        self.assertTrue(any("题号与对错数字" in ln for ln in body))
-        self.assertTrue(any("今日已学并入右侧计时胶囊" in ln for ln in body))
-        self.assertTrue(any("计时目标复习不再显示重复进度卡" in ln for ln in body))
+        self.assertTrue(any("练习与复习" in ln and "今日已学" in ln for ln in body))
+        self.assertTrue(any("画笔图标缩小并居中" in ln for ln in body))
+        self.assertTrue(any("总览趋势模块无需横向滚动" in ln for ln in body))
+        self.assertTrue(any("原始缩放下只保留页面滚动" in ln for ln in body))
         self.assertEqual(tail, "刷新页面即可生效。")
         self.assertNotIn("server.py", notes)
         self.assertNotIn("app.js", notes)

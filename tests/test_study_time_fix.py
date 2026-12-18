@@ -149,9 +149,9 @@ class StudyTimeStaticTest(unittest.TestCase):
         self.assertNotIn("ST_READ_ONLY_ROUTES", body)
         self.assertNotIn("S.submitted", body)
 
-    def test_qtimer_keeps_original_clocks_and_only_embeds_today_in_practice(self):
+    def test_qtimer_keeps_original_clocks_and_embeds_today_in_practice_and_review(self):
         markup = next(line for line in self.js.splitlines() if 'id="qtimer"' in line)
-        for part in ('id="qt-now"', 'id="qt-all"', 'id="qt-hint"', 'id="qt-today"', 'id="qt-today-text"', '!VIEWAS && !isRev(S) && !isExam'):
+        for part in ('id="qt-now"', 'id="qt-all"', 'id="qt-hint"', 'id="qt-today"', 'id="qt-today-text"', "${!VIEWAS && !isExam ?"):
             self.assertIn(part, markup)
         self.assertIn('id="qt-today" hidden', markup)
         for gone in ("kg-study-float", "kg-time-card", "stFloatBoot",

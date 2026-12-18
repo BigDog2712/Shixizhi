@@ -129,7 +129,7 @@ study.example.com {
 | `KAOGONG_PROMOTE_USER` | 空 | 指定一个已存在的用户名为唯一管理员（原管理员降为普通账号），用于找回管理权限 |
 | `OPS_TOKEN` | 空 | 设置后才开启只读运营面板 `/ops`；不设置则面板关闭 |
 | `OPS_HIDE_ANON` | `1` | 运营面板是否不计入游客（设为 `0` 才计入） |
-| `KAOGONG_VAULT` | 空 | 仅用 `parse.py` / `img2webp.py` 从原始题库 Vault 重建时使用，日常部署不需要 |
+| `KAOGONG_VAULT` | 空 | 仅用 `parse.py` / `tools/images/img2webp.py` 从原始题库 Vault 重建时使用，日常部署不需要 |
 
 ### 数据、备份与升级
 
