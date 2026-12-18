@@ -3,11 +3,11 @@
 """
 考公真题库 -> SQLite 导入器
 读取 Obsidian vault 的 10-真题 / 15-材料，把每道真题的结构化标注解析进数据库。
-仅用标准库。运行:  python parse.py
+仅用标准库。运行:  python tools/db/parse.py
 """
 import os, re, sys, json, sqlite3, datetime, time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, HERE)
 
 # ---- 配置：vault 根目录（不含 90-图片 前缀的上一级） ----

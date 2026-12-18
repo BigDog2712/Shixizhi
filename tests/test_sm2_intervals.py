@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import sm2  # noqa: E402
+from tools.migration import sm2  # noqa: E402
 
 
 GRADES = (1, 3, 4, 5)

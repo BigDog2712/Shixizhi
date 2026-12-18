@@ -10,7 +10,7 @@
 """
 import sqlite3, os, sys, datetime
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DB = os.path.join(HERE, "kaogong.db")
 DEFAULT_UID = "u1"
 
@@ -36,7 +36,7 @@ def ensure(c):
     );
     """)
 
-    # ---------- 缺表兜底：拆库后 parse.py 只产纯题库，用户表可能整张不存在 ----------
+    # ---------- 缺表兜底：拆库后 tools/db/parse.py 只产纯题库，用户表可能整张不存在 ----------
     # 按目标 v2 结构补建空表（IF NOT EXISTS 对 v1/v2 既有表均无副作用），
     # 保证下方"v1→v2 升级"分支只在表真实存在时触发。
     c.executescript("""

@@ -16,7 +16,7 @@
 """
 import argparse, collections, os, sqlite3, hashlib
 
-DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kaogong.db")
+DB = os.path.join(os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")), "kaogong.db")
 ORDER = ["政治理论", "常识判断", "言语理解与表达", "数量关系", "判断推理", "资料分析"]
 
 

@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import sm2
-import migrate_v2
+from tools.migration import sm2
+from tools.migration import migrate_v2
 import paper_import
 
 # ---------- 多用户（纯本地身份标识，最多 3 个账号） ----------
@@ -600,7 +600,7 @@ def ensure_ai_analysis():
     """题库结构化解析（questions.ai_json）自愈。
 
     背景：ai_json 是 v1.12.0 才加的列，只随本地题库与应用发布，不入 GitHub 的
-    分卷（分卷保持上游原样）。于是「重新用 assemble_db.py 合库 → 覆盖 kaogong.db」
+    分卷（分卷保持上游原样）。于是「重新用 tools/db/assemble_db.py 合库 → 覆盖 kaogong.db」
     就会把 1.5 万条结构化解析整片抹掉，页面上就是「AI 解析没了」的倒退。
 
     这里只做两件事：缺列就补列；整库一条都没有时，从随包的
@@ -668,7 +668,7 @@ def ensure_qbank_fixes():
     """题库复核补丁自愈（幂等）：把 qbank-fixes-20261215.json 的字段修正写回题库。
 
     背景：人工复核确认的解析笔误/归类错标/材料错配只落在本地库；一旦用
-    assemble_db.py 重新合库把 kaogong.db 覆盖回上游原样，这些问题会整片复现。
+    tools/db/assemble_db.py 重新合库把 kaogong.db 覆盖回上游原样，这些问题会整片复现。
     这里只做一件事：当前值仍等于补丁记录的 old 才写入 new；已等于 new 跳过；
     缺 JSON / 缺库 / 缺行都静默返回。不涉及 ai_json 等 AI 解析列（doubt 只做
     10 道已修正题的 old → 空串清空，其余字段同 apply_qbank_fixes.py 白名单）。
@@ -3106,7 +3106,7 @@ def _integrity_read():
         st = os.stat(_INTEG_FILE)
     except Exception:
         return {"state": "未执行", "at": None, "took": None,
-                "how": "由服务器定时任务或手动执行 check_integrity.py 生成"}
+                "how": "由服务器定时任务或手动执行 tools/qa/check_integrity.py 生成"}
     if _INTEG_CACHE["mtime"] == st.st_mtime:
         return _INTEG_CACHE["data"]
     try:
@@ -7374,7 +7374,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     if not os.path.exists(DB_PATH):
-        print("[ERR] 数据库不存在，请先运行: python parse.py")
+        print("[ERR] 数据库不存在，请先运行: python tools/db/parse.py")
         sys.exit(1)
     sync_frontend_version()   # 以 index.html 的 kg-app-ver 为准对齐其余版本号（发版只改一处）
     ensure_split()

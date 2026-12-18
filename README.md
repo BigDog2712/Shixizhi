@@ -45,15 +45,15 @@
 ```bash
 git clone https://github.com/BigDog2712/Shixizhi.git
 cd Shixizhi
-python3 assemble_db.py   # 合并题库分卷，生成 kaogong.db（约 10 秒）
+python3 tools/db/assemble_db.py   # 合并题库分卷，生成 kaogong.db（约 10 秒）
 python3 server.py        # 启动服务
 ```
 
 浏览器打开 <http://127.0.0.1:8300>。
 
-- **Windows**：双击 `合并题库.bat`，再双击 `启动考公系统.bat`（自动打开浏览器，关闭黑色窗口即停止服务）。
+- **Windows**：双击 `合并题库.bat` 合并题库，再双击 `启动考公系统.bat`（自动打开浏览器，关闭黑色窗口即停止服务）。命令行用户也可执行 `python tools/db/assemble_db.py`。
 - **Linux / macOS**：`bash start.sh`。
-- 直接运行 `python3 server.py` 时，用户库默认是 `data/users.db`；`start.sh` 和 bat 脚本把用户库指到 `dev-data/users.db`，用于本地开发、与线上数据隔离。两个位置都不会被提交到 Git。
+- 直接运行 `python3 server.py` 时，用户库默认是 `data/users.db`；`start.sh` 和 bat 脚本把用户库指到 `dev-data/users.db`，用于本地开发、与线上数据隔离。两个位置都不会被提交到 Git；离线完整性检查可显式设置 `KAOGONG_USER_DB` 指向对应库。
 - 首次启动自动创建用户库。**全新空库中第一个注册的账号自动成为管理员**，之后注册的都是普通账号；也可以点登录页的「以游客身份开始」直接试用。
 - 换端口：`PORT=9000 python3 server.py`（Windows PowerShell：`$env:PORT=9000; python server.py`）。
 
@@ -63,7 +63,7 @@ python3 server.py        # 启动服务
 
 1. **准备**：打开 [WorkBuddy](https://www.workbuddy.ai)，新建一个会话（项目工作区）。工作区自带 Python 3 和 git，无需额外装环境。
 2. **取代码**：让助手执行 `git clone https://github.com/BigDog2712/Shixizhi.git <工作区>/kaogong-webapp`；或者把 Releases 中的 `Shixizhi-v1.0.0-source.zip` 上传到工作区并解压。
-3. **合并题库**：让助手执行 `python assemble_db.py`，生成 `kaogong.db`。
+3. **合并题库**：让助手执行 `python tools/db/assemble_db.py`，生成 `kaogong.db`。
 4. **本地预览**：让助手执行 `python server.py` 并在内置浏览器打开，确认能登录、能答题。首次请求可能等十几秒，是启动预热，属正常。
 5. **发布**：让助手把该目录发布为在线应用，参数为：语言 `Python`、启动命令 `python server.py`、端口 `3000`。平台会注入 `PORT` 环境变量，`server.py` 优先读取它并监听 `0.0.0.0`。发布前确认目录内不含 `data/users.db`、`dev-data/`、快照等用户数据。
 6. **分享**：发布后会得到一个形如 `https://xxxx.app.workbuddy.host/?sharecode=XXXX` 的公开链接。**分享时必须带 `?sharecode=...`**，只发域名根路径会被网关拦截。
@@ -77,7 +77,7 @@ python3 server.py        # 启动服务
 # 1) 取代码并合并题库
 git clone https://github.com/BigDog2712/Shixizhi.git /opt/shixizhi
 cd /opt/shixizhi
-python3 assemble_db.py
+python3 tools/db/assemble_db.py
 
 # 2) 把用户库放到独立的持久化目录（绝对路径），避免随代码目录一起被替换
 mkdir -p /var/lib/shixizhi
@@ -129,7 +129,7 @@ study.example.com {
 | `KAOGONG_PROMOTE_USER` | 空 | 指定一个已存在的用户名为唯一管理员（原管理员降为普通账号），用于找回管理权限 |
 | `OPS_TOKEN` | 空 | 设置后才开启只读运营面板 `/ops`；不设置则面板关闭 |
 | `OPS_HIDE_ANON` | `1` | 运营面板是否不计入游客（设为 `0` 才计入） |
-| `KAOGONG_VAULT` | 空 | 仅用 `parse.py` / `tools/images/img2webp.py` 从原始题库 Vault 重建时使用，日常部署不需要 |
+| `KAOGONG_VAULT` | 空 | 仅用 `tools/db/parse.py` / `tools/images/img2webp.py` 从原始题库 Vault 重建时使用，日常部署不需要 |
 
 ### 数据、备份与升级
 
@@ -146,7 +146,7 @@ study.example.com {
 - **改了代码却还是旧界面**：确认 `static/index.html` 的 `kg-app-ver` 与 `static/app.js` 的 `APP_VER` 已一起更新；再硬刷新（Ctrl+Shift+R）。
 - **8300 端口被占用**：用 `PORT=9000 python3 server.py` 换端口。
 - **找不到管理员账号**：全新空库第一个注册的账号就是管理员；已有账号时可用 `KAOGONG_PROMOTE_USER=<用户名>` 启动一次来指定唯一管理员。
-- **题库从哪来**：题库分卷 `kaogong.db.part-*` 与配图 `90-图片/` 随仓库提供，运行 `assemble_db.py` 即可合并；配图与题库内容的使用范围见 [NOTICE](NOTICE)。
+- **题库从哪来**：题库分卷 `kaogong.db.part-*` 与配图 `90-图片/` 随仓库提供，运行 `tools/db/assemble_db.py` 即可合并；配图与题库内容的使用范围见 [NOTICE](NOTICE)。
 
 ## 题库与内容说明
 

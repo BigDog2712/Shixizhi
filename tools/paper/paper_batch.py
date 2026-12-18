@@ -2,8 +2,8 @@
 """批量拆卷 + 对齐题库 + 建整卷清单（只写 papers / paper_items，绝不改 questions）。
 
 用法：
-    python paper_batch.py --pdf 试卷.pdf --paper "题库里的卷名" --slug 2026-fusheng
-    python paper_batch.py --pdf-dir ../某目录 --pattern "*.pdf" --workdir ../.tmp/batch --import
+    python tools/paper/paper_batch.py --pdf 试卷.pdf --paper "题库里的卷名" --slug 2026-fusheng
+    python tools/paper/paper_batch.py --pdf-dir ../某目录 --pattern "*.pdf" --workdir ../.tmp/batch --import
 
 对齐策略（按可靠性排序）：
     1. 题干归一化后精确相同 → 直接认领（占绝大多数）
@@ -26,7 +26,7 @@ import sqlite3
 import subprocess
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 SPLIT = os.path.join(HERE, "paper_split.py")
 DB = os.path.join(HERE, "kaogong.db")
 

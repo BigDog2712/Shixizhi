@@ -21,7 +21,7 @@ echo [INFO] Using Python: %PY%
 
 if exist kaogong.db goto :run
 echo [INFO] First run: importing 11000+ questions into local database, about 30s, please wait...
-"%PY%" parse.py
+"%PY%" tools\db\parse.py
 if errorlevel 1 goto :impfail
 
 :run

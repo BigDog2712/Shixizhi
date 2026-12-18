@@ -16,8 +16,8 @@ database is locked —— 实测直接把游客登录打成 500、把面板拖�
 结果写 kaogong-integrity.json，运营面板只读这个文件。
 
 用法：
-    python3 check_integrity.py             # 快检（默认，秒级）
-    python3 check_integrity.py --full      # 全库扫描（**必须先停服务**）
+    python3 tools/qa/check_integrity.py             # 快检（默认，秒级）
+    python3 tools/qa/check_integrity.py --full      # 全库扫描（**必须先停服务**）
 """
 import json
 import os
@@ -26,8 +26,8 @@ import sys
 import time
 from datetime import datetime
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-USERS_DB = os.path.join(HERE, "users.db")
+HERE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+USERS_DB = os.environ.get("KAOGONG_USER_DB") or os.path.join(HERE, "data", "users.db")
 OUT = os.path.join(HERE, "kaogong-integrity.json")
 TABLES = ("users", "srs", "reviews", "favorites")
 

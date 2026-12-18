@@ -108,11 +108,11 @@
 - 需求口径：复习时「选项答对 / 答错」与四档掌握程度自评是两件事，互不覆盖——自评照旧走 SM-2，客观对错只在算出的间隔上给奖惩；完全可以选择选项直接自评（倍率 1.0，间隔不变）。
 - A 方案（用户确认）：`interval` 始终是纯 SM-2 值（只由四档自评决定）；客观对错倍率只乘在**本次到期日 `due_days`** 上，不写回 `interval`。写回会与 `ease × GROW_FACTOR` 链式相乘造成复利（10→31→90→243 天），并污染掌握度分桶（`mastery_bucket` 按 `interval` 分）与到期排序里「逾期天数 ÷ 间隔」的分母。
 - 带符号连击 `ans_streak`（`srs` 新列，`INTEGER DEFAULT 0`）：答对正数累加（负数归 1）、答错负数累减（正数归 -1）、没选选项原样不动；即连对与连错各自计档，换向从 1 重新起算。
-- 倍率表（`sm2.py`）：答对首答 ×1.25、连对 2 次 ×1.15、连对 3 次 ×1.08、连对 ≥4 次 ×1.05（`ANSWER_RIGHT_MULT` / `ANSWER_RIGHT_MAX_MULT`）；答错首答 ×0.60、连错 ≥2 次 ×0.50（`ANSWER_WRONG_MULT` / `ANSWER_WRONG_MIN_MULT`）；没选选项 ×1.0。
+- 倍率表（`tools/migration/sm2.py`）：答对首答 ×1.25、连对 2 次 ×1.15、连对 3 次 ×1.08、连对 ≥4 次 ×1.05（`ANSWER_RIGHT_MULT` / `ANSWER_RIGHT_MAX_MULT`）；答错首答 ×0.60、连错 ≥2 次 ×0.50（`ANSWER_WRONG_MULT` / `ANSWER_WRONG_MIN_MULT`）；没选选项 ×1.0。
 - 答错且自评 ≥ 困难（3/4/5）：不承认 SM-2 的增长——以原间隔 `cur`（为 0 时退回新算出的 `interval`）乘倍率重新起算到期日，并把虚高的 `interval` 收回 `min(interval, due_days)`；到期日绝不超过原间隔。答错且自评忘记（1）：照旧走忘记分支，另扣 `ANSWER_WRONG_EASE_PENALTY = 0.15` 的 ease（下限 1.3）；答错但自评 ≥3 时不再按 SM-2 公式加 ease，堵住「答错还选熟悉反而 ease +0.1」的漏洞。
 - 封顶：`MAX_INTERVAL = 365` 同时约束 `interval` 与 `due_days`，`due_days` 下限 1（今日题今日不复习）。
 - 服务端：`review_interval_table(uid, state, cfg, answer=None, streak=0)` 改为返回 `due_days`（用户看到的「N 天后」是下次该复习的时间；不传 `answer` 时等价旧行为）；新增 `question_answer()` / `judge_choice()` 判客观对错；`/api/review/intervals` 接受 `answer=right|wrong` 并带出 `s.ans_streak`；`_apply_grade` 判对错、读旧连击、调 `sm2.grade_state(..., answer=answer, streak=prev_streak)`，`srs` 更新补 `ans_streak`，`/api/grade` 响应回传新间隔字段。
-- 存储与迁移：`migrate_v2.py` 建表、`ensure_tables` 的 `cloud_srs` 定义补 `ans_streak INTEGER DEFAULT 0`，并 `ALTER TABLE cloud_srs ADD COLUMN ans_streak` 兜底老库升级；`_SRS_SNAP`、快照 / 云同步读写、`purge_untouched_progress`、导出导入全部带上 `ans_streak`；改评撤回（`grade_undo`）随快照一起回滚。
+- 存储与迁移：`tools/migration/migrate_v2.py` 建表、`ensure_tables` 的 `cloud_srs` 定义补 `ans_streak INTEGER DEFAULT 0`，并 `ALTER TABLE cloud_srs ADD COLUMN ans_streak` 兜底老库升级；`_SRS_SNAP`、快照 / 云同步读写、`purge_untouched_progress`、导出导入全部带上 `ans_streak`；改评撤回（`grade_undo`）随快照一起回滚。
 - 前端实时刷新：`static/app.js` 新增 `refreshReviewIntervals(S, c, 'right' | 'wrong')`，`doReveal` 在看答案前先按选项对错拉取四档天数并写回 `c.review_intervals`，再重绘选项与四档按钮——选完选项第一眼看到的就是奖惩后的天数，不必等评分；四档天数包在 `<span class="due" data-due="N">` 里，`doGrade` 改用 `gr.due_days`；评分说明文案改为「做对拉长间隔，做错缩短间隔，没做则间隔不变」。
 - 今日复习数口径顺带修正：`api_review_plan.today_n` 补 `AND IFNULL(date(last_review),'')<>?` 排除今天已复习的题，与 `/api/next?mode=review` 取题池同口径，总览「今日待复习」不再把刚复习完的题算进去。
 
@@ -1178,7 +1178,7 @@
 
 ### ⬆️ 升级注意
 
-- 题库 `kaogong.db` 新增三个字段（`ai_json` / `ai_model` / `ai_at`），老库启动前需执行一次 `ALTER TABLE`；已有版本可直接用 `build_ai_analysis.py --stats` 验证三列存在。
+- 题库 `kaogong.db` 新增三个字段（`ai_json` / `ai_model` / `ai_at`），老库启动前需执行一次 `ALTER TABLE`；已有版本可直接用 `python tools/ai/build_ai_analysis.py --stats` 验证三列存在。
 - **不生成也不影响使用**：没有 `ai_json` 的题，「AI解析」区块整块不渲染，其余解析与原有功能完全不变。
 - 生成脚本只写题库、不碰用户库，学习进度、笔记、复习计划不受影响；写库前需先停 `server.py`（SQLite 单写者）。
 - 用户库结构无变化，无需迁移。
@@ -1537,7 +1537,7 @@ async function API(p) {
 而 `journal_mode=delete` 下任何全库扫描都会持共享锁把写入全挡在外面。
 结论：**全库扫描注定无法和线上服务共存**，它不该是面板的一部分。
 
-**修复**：改为离线快检脚本 `check_integrity.py`，只做毫秒级无锁检查
+**修复**：改为离线快检脚本 `tools/qa/check_integrity.py`，只做毫秒级无锁检查
 （可打开、页数、关键表行数、能否 100ms 内拿到写锁），结果写 JSON，面板只读文件。
 
 | 指标 | 之前 | 现在 |
@@ -1546,7 +1546,7 @@ async function API(p) {
 | 并发写入 | `database is locked` | **正常** |
 | 快检自身耗时 | 114s | **0.14s** |
 
-需要全库扫描时（如迁移前）用 `python3 check_integrity.py --full`，**必须先停服务**。
+需要全库扫描时（如迁移前）用 `python3 tools/qa/check_integrity.py --full`，**必须先停服务**。
 
 ### 🔧 修复 3：SW 版本号改为单一来源
 

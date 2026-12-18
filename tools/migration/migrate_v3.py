@@ -6,10 +6,12 @@
 - 已有账号（如 u1/JV）回填 username=原昵称，pw_hash 留空（首次进入时强制设置密码）
 - 不删除任何学习数据（srs / reviews / notes / favorites / exam_history 原样保留）
 """
+import os
 import sqlite3
 import sys
 
-DB = sys.argv[1] if len(sys.argv) > 1 else "kaogong.db"
+HERE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+DB = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "kaogong.db")
 
 def has_col(c, table, col):
     cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
