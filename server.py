@@ -656,7 +656,7 @@ def ensure_ai_analysis():
         print("[ai] 解析快照导入失败:", e)
 
 
-FIX_PATCH = os.path.join(HERE, "qbank-fixes-20261215.json")
+FIX_PATCH = os.path.join(HERE, "qbank-data", "qbank-fixes-20261215.json")
 # 补丁允许回写的列（与 apply_qbank_fixes.py 白名单一致：绝不碰 ai_* / source；
 # doubt 仅允许「原文 → 空串」清空，补丁里没有别的 doubt 写法）
 FIX_FIELDS = ("stem", "options", "answer", "analysis", "material", "material_ref",
@@ -1195,7 +1195,7 @@ def q_total():
 # 合并进 kaogong.db 的导入题库原本只留下 questions.source / path，合并后「这题属于哪个题库、
 # 在该题库第几套第几题」就丢了，真题浏览无法按导入题库分类。qbanks.json 由 build_qbanks.py
 # 生成（题库 → 自有分类 → 成员 qid），这里只读它，不碰题库本体。
-QBANKS_PATH = os.path.join(HERE, "qbanks.json")
+QBANKS_PATH = os.path.join(HERE, "qbank-data", "qbanks.json")
 _QBANKS = None            # [{"id","name",...,"groups":[{"key","items":[{"qid","no"}],"n"}]}]
 _QBANK_BY_ID = {}
 _QBANK_OF_QID = {}        # qid -> {"id","name","group","no"}

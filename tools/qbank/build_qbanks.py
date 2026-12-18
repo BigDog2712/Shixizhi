@@ -27,7 +27,7 @@ import sys
 from collections import OrderedDict
 
 HERE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-OUT = os.path.join(HERE, "qbanks.json")
+OUT = os.path.join(HERE, "qbank-data", "qbanks.json")
 
 
 def _norm(s):

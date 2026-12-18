@@ -22,7 +22,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERVER_PY = ROOT / "server.py"
 DB_PATH = ROOT / "kaogong.db"
-FIX_JSON = ROOT / "qbank-fixes-20261215.json"
+FIX_JSON = ROOT / "qbank-data" / "qbank-fixes-20261215.json"
 APPLY_PY = ROOT / "tools" / "qbank" / "apply_qbank_fixes.py"
 DELIVERY = ROOT.parent / "题库复核-20261215"
 CSV_1577 = DELIVERY / "疑点复核结果_1577.csv"
@@ -414,7 +414,7 @@ class ServerHookTest(unittest.TestCase):
                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                     and n.func.id == "ensure_ai_analysis"]
         self.assertTrue(ai_lines and ai_lines[0] < calls[0].lineno)
-        self.assertIn("FIX_PATCH = os.path.join(HERE, \"qbank-fixes-20261215.json\")", self.src)
+        self.assertIn("FIX_PATCH = os.path.join(HERE, \"qbank-data\", \"qbank-fixes-20261215.json\")", self.src)
 
     def _namespace(self, db_path, patch_path):
         """只抽出 FIX_FIELDS/FIX_PATCH/ensure_qbank_fixes，不执行 server 其它代码。"""
@@ -429,7 +429,7 @@ class ServerHookTest(unittest.TestCase):
         mod = ast.Module(body=nodes, type_ignores=[])
         ast.fix_missing_locations(mod)
         ns = {"os": os, "json": json, "sqlite3": sqlite3,
-              "DB_PATH": str(db_path), "HERE": str(pathlib.Path(patch_path).parent)}
+              "DB_PATH": str(db_path), "HERE": str(pathlib.Path(patch_path).parent.parent)}
         exec(compile(mod, str(SERVER_PY), "exec"), ns)
         return ns["ensure_qbank_fixes"]
 
@@ -447,7 +447,9 @@ class ServerHookTest(unittest.TestCase):
             con.execute("INSERT INTO questions VALUES('q2','别人改过','{}')")
             con.commit()
             con.close()
-            patch = os.path.join(td, "qbank-fixes-20261215.json")
+            data_dir = os.path.join(td, "qbank-data")
+            os.makedirs(data_dir)
+            patch = os.path.join(data_dir, "qbank-fixes-20261215.json")
             with open(patch, "w", encoding="utf-8") as f:
                 json.dump({"fixes": [
                     {"qid": "q1", "fields": {"material": ""}, "old": {"material": "旧材料"}},
@@ -481,7 +483,9 @@ class ServerHookTest(unittest.TestCase):
             con.execute("INSERT INTO questions VALUES('q3','','{}')")
             con.commit()
             con.close()
-            patch = os.path.join(td, "qbank-fixes-20261215.json")
+            data_dir = os.path.join(td, "qbank-data")
+            os.makedirs(data_dir)
+            patch = os.path.join(data_dir, "qbank-fixes-20261215.json")
             with open(patch, "w", encoding="utf-8") as f:
                 json.dump({"fixes": [
                     {"qid": "q1", "fields": {"doubt": ""}, "old": {"doubt": "旧疑点"}},

@@ -146,7 +146,7 @@ study.example.com {
 - **改了代码却还是旧界面**：确认 `static/index.html` 的 `kg-app-ver` 与 `static/app.js` 的 `APP_VER` 已一起更新；再硬刷新（Ctrl+Shift+R）。
 - **8300 端口被占用**：用 `PORT=9000 python3 server.py` 换端口。
 - **找不到管理员账号**：全新空库第一个注册的账号就是管理员；已有账号时可用 `KAOGONG_PROMOTE_USER=<用户名>` 启动一次来指定唯一管理员。
-- **题库从哪来**：题库分卷 `kaogong.db.part-*` 与配图 `90-图片/` 随仓库提供，运行 `tools/db/assemble_db.py` 即可合并；配图与题库内容的使用范围见 [NOTICE](NOTICE)。
+- **题库从哪来**：`qbank-data/` 中的题库分卷 `kaogong.db.part-*` 与配图 `90-图片/` 随仓库提供，运行 `tools/db/assemble_db.py` 即可合并；配图与题库内容的使用范围见 [NOTICE](NOTICE)。
 
 ## 题库与内容说明
 

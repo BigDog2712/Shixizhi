@@ -24,7 +24,7 @@ import sys
 
 HERE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DEFAULT_DB = os.path.join(HERE, "kaogong.db")
-DEFAULT_JSON = os.path.join(HERE, "qbank-fixes-20261215.json")
+DEFAULT_JSON = os.path.join(HERE, "qbank-data", "qbank-fixes-20261215.json")
 
 # 允许写的字段白名单（与 build_fixes_20261215.py 一致）
 FIELDS = ("stem", "options", "answer", "analysis", "material", "material_ref",

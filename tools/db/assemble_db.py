@@ -2,10 +2,11 @@
 """合并分卷题库：kaogong.db.part-00..NN -> kaogong.db（克隆后运行一次即可）"""
 import glob, os, shutil, sys
 here = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-parts = sorted(glob.glob(os.path.join(here, "kaogong.db.part-*")))
+data_dir = os.path.join(here, "qbank-data")
+parts = sorted(glob.glob(os.path.join(data_dir, "kaogong.db.part-*")))
 if not parts:
-    sys.exit("未找到分卷文件 kaogong.db.part-*，请确认在仓库目录内运行。")
-out = parts[0].split(".part-")[0]
+    sys.exit("未找到分卷文件 qbank-data/kaogong.db.part-*，请确认题库资源目录存在。")
+out = os.path.join(here, "kaogong.db")
 with open(out, "wb") as f:
     for p in parts:
         with open(p, "rb") as g:
