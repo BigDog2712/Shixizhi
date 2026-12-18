@@ -1908,11 +1908,10 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：主页新增「各模块正确率趋势」折线图，按判断推理、言语理解与表达、数量关系、资料分析、"
-                     "常识判断、政治理论六个模块，展示近 30 天每日正确率（首答口径，按已判分题数加权），"
-                     "Y 轴固定 0–100%；可切换按 1 天 / 3 天 / 一周为节点查看，"
-                     "悬停、点按或用键盘方向键可看每个时间点的正确率与「答对/已判分」样本量。\n"
-                     "刷新页面即可生效。")
+APP_RELEASE_NOTES = ("新增：学习时长悬浮窗改为全透明两行小字（今日「已学 xxmin」+ 当前做题 / 复习 / 看解析时长与彩点），支持拖动并可在「设置 → 外观」开关；复习页新增「错题复习」，把做错过的题（含已掌握的题）按 15 题一组重新过一遍，可按模块与大类缩小范围；界面配色改为 8 个色系 × 3 档墨色（清 / 雅 / 浓）共 24 种，纸面、墨字与边框保持稳定；\n"
+"优化：各模块正确率趋势改为「模块排行 + 单模块趋势图」，支持全部时间 / 本月 / 自定义日期与按日或每 2–31 天合并，中间没练的日子不再打断趋势线；到期复习按「逾期比例 → 错误率 → 间隔短」排序，更该先巩固的题排在前面；对错选项、标签、答题卡、练习报告与正确率矩阵统一跟随主题语义色，切换任意色系都能一眼分清对错；\n"
+"修复：从今日回溯、模考记录与练习报告打开解析，学习时长都会正确计入「看解析」；旧版九档配色升级后会自动迁移到相近的新档位，不会重置为默认色。\n"
+"刷新页面即可生效。")
 
 
 def ensure_release_announcement():
@@ -3535,7 +3534,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---------- 复习计划：未来逐日到期题数 ----------
         if path == "/api/review/plan":
-            return self.api_review_plan({"token": g("token")})
+            return self.api_review_plan({"token": g("token"), "module": g("module"), "category": g("category")})
 
         # ---------- 今日回溯：按组回看当天练过的题，以及「对答案那一刻」的状态 ----------
         if path == "/api/practice/today":
@@ -4061,6 +4060,19 @@ class Handler(BaseHTTPRequestHandler):
                 rows = q_all(f"""SELECT q.* {J}
                                 WHERE s.wrong>0{cond} ORDER BY s.wrong DESC, s.ease ASC LIMIT ?""",
                              (uid, *args, size))
+            elif mode == "wrongreview":
+                # 2026-12-18 错题复习（新增）：把「所有做错过的题」当复习池来抽，走完整复习流程。
+                #   ① 口径 = s.wrong>0，不筛 wb_status（已掌握的题也保留：用户要求「所有做错过的题」）、
+                #      不筛 due（错题随时可复习，不等到期），也不套 exclude（刚做错的题要能立刻抽到）；
+                #   ② 分类筛选直接复用 build_where 的 cond，前端传 module / category；
+                #   ③ 默认 15 题一组由前端 size=15 决定（非 review 的 size 上限 60，够用）；
+                #   ④ SELECT 带 srs_* 列，供下方 review_intervals 生成四档「按此评分后几天再见」提示。
+                rows = q_all(f"""SELECT q.*, s.status srs_status, s.interval srs_interval,
+                                        s.repetitions srs_repetitions, s.ease srs_ease, s.lapses srs_lapses
+                                {J}
+                                WHERE s.wrong>0{cond}
+                                ORDER BY s.wrong DESC, s.due ASC, s.ease ASC LIMIT ?""",
+                             (uid, *args, size))
             elif mode == "review":
                 # 2026-11-30：每日复习「目标」不再是硬上限 —— 达到目标后仍可继续复习，
                 # 因此这里不按 daily_limit 截断题量，目标只用于总览进度与提示文案。
@@ -4070,11 +4082,22 @@ class Handler(BaseHTTPRequestHandler):
                 # 0 仍是旧语义里的「暂停自动抽取」：返回空池，不抽题。
                 if review_preferences(uid)["daily_limit"] == 0:
                     size = 0
+                # 2026-12-18：复习排序三级优先级（到期池内全部 due<=today，故逾期天数>=0）
+                #   ① 逾期比 = 逾期天数 / 复习间隔，越大越靠前（间隔 3 天逾期 1 天 优先于 间隔 10 天逾期 1 天）；
+                #   ② 错误率 = wrong / (correct + wrong)，越高越靠前；
+                #   ③ 复习间隔短的优先（未逾期时 ratio 均为 0，由 ②③ 决定次序），最后按 due、ease兜底稳定排序。
+                # 分母统一用 COALESCE + MAX(...,1) 防 NULL/0 除法。
                 rows = q_all(f"""SELECT q.*, s.status srs_status, s.interval srs_interval,
                                         s.repetitions srs_repetitions, s.ease srs_ease, s.lapses srs_lapses
                                 {J}
                                 WHERE {srs_live('s')} AND s.due<=? AND IFNULL(date(s.last_review),'')<>?{cond}
-                                ORDER BY s.due ASC, s.ease ASC LIMIT ?""", (uid, today(), today(), *args, size))
+                                ORDER BY (CAST(julianday(?) - julianday(s.due) AS REAL)
+                                          / MAX(COALESCE(s.interval,0),1)) DESC,
+                                         (CAST(COALESCE(s.wrong,0) AS REAL)
+                                          / MAX(COALESCE(s.correct,0)+COALESCE(s.wrong,0),1)) DESC,
+                                         COALESCE(s.interval,0) ASC,
+                                         s.due ASC,
+                                         s.ease ASC LIMIT ?""", (uid, today(), today(), *args, today(), size))
             elif mode == "mix":
                 # 重复练习题优先：答错 > 遗忘(lapses) > 到期复习（此池不受 exclude 限制，刚做错的也能立刻重练）；
                 # 新题仅作补充，且排除近期已练过的，避免无意义重复。
@@ -4095,7 +4118,7 @@ class Handler(BaseHTTPRequestHandler):
             if rows:
                 ensure_srs_rows(uid, [r["qid"] for r in rows])   # 抽到的题补齐进度行（一次事务）
             cards = [clean_card(r, reveal=False) for r in rows]
-            if mode == "review":
+            if mode in ("review", "wrongreview"):
                 cfg = (get_user_setting(uid, "review_pacing", "std") or "std",
                        review_preferences(uid)["intervals"])
                 for card, row in zip(cards, rows):
@@ -4302,27 +4325,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"days": [{"d": d, "n": m[d]} for d in sorted(m)]})
 
         if path == "/api/stats/module-trend":
-            # 总览「各模块正确率趋势」：近 N 天 × 六模块的每日 (已判分题数 n, 答对题数 c)，一次返回日粒度，
-            # 前端本地算 pct 与分桶（三档 1 天 / 3 天 / 一周零请求）。
+            # 总览「各模块正确率趋势」：返回从该用户最早一次有效作答日到今天（全部时间）的日粒度数据
+            # (已判分题数 n, 答对题数 c)，一次取回；前端本地切片（全部 / 本月 / 自定义日期）与分桶
+            # （按日 / 每 N 天合并），切换范围与粒度零请求。
             # 口径与 /api/accuracy/summary 的首答口径逐条同源：
             #   - first_rows：每题 qid 在**全历史**上取最早一次有效作答（graded_at 非空、dropped=0、
             #     choice/answer 去空格后非空、mode 非 review/exam；用 IFNULL(gp.mode,'') 包住，否则 NULL 模式
-            #     会被 NOT IN 的三值逻辑误滤）。rn=1 在 CTE 里取，日期窗口过滤只在最外层——
-            #     窗口外首答过的旧题，窗口内重做不得算成首答；排序键与 accuracy/summary 完全一致；
+            #     会被 NOT IN 的三值逻辑误滤）。rn=1 在 CTE 里取，日期聚合在外层——
+            #     同一题之后的重做不得算成首答；排序键与 accuracy/summary 完全一致；
             #   - exam_rows：模考每行都算（不去重、不参与 ROW_NUMBER），同样要求已判分 / 未 dropped /
             #     choice 与 answer 非空；归日优先 answered_at（空则退回 graded_at）；
             #   - ok 用 UPPER(TRIM(choice)) = UPPER(TRIM(answer)) 字符串比对，不用 it.correct；
             #   - 不含 review 组、不查 srs、不查旧 reviews 表（因此 Σn 可能小于热力图当日题数，属预期）；
             #   - LEFT JOIN qdb.questions：必须 LEFT，题库缺题的行才会留在结果里被 excluded 数到
             #     （INNER JOIN 会整行丢掉、诊断数恒少）；TRIM(module) 精确等于 TREND_MODULES 之一才入线，
-            #     缺题 / 空模块 / 六名之外只累加 excluded（仅诊断，界面不展示）。
+            #     缺题 / 空模块 / 六名之外只累加 excluded（仅诊断，界面不展示）；
+            #   - 日期范围：最早有效作答日（全历史，含未来日期的脏数据夹回今天）.. server.today()；
+            #     超过 3660 天（约 10 年）时只保留最近 3660 天，防止异常数据把响应撑爆；
+            #     新账号没有任何作答题 → dates=[today]，六模块全 0。
             # 服务端不算 acc、不返回 total：小数只在客户端 trendPct(c, n) 算一次，
             # 避免 Python round 的 half-even 与 JS Math.round 的 half-up 差 0.1。
             # 日期基准取 server.today()（本地日期），不用 SQLite 的 date('now')，避免两边差一天。
-            days = max(7, min(90, _int(g("days"), 30)))
             uid = need_uid(g("token"))
             end = datetime.date.fromisoformat(today())
-            dates = [(end - datetime.timedelta(days=days - 1 - i)).isoformat() for i in range(days)]
+            end_iso = end.isoformat()
             rows = q_all("""
                 WITH first_rows AS (
                     SELECT it.qid qid,
@@ -4351,16 +4377,35 @@ class Handler(BaseHTTPRequestHandler):
                 SELECT TRIM(IFNULL(q.module,'')) m, date(a.d) d,
                        COUNT(*) n, SUM(CASE WHEN a.ok=1 THEN 1 ELSE 0 END) c
                   FROM allrows a LEFT JOIN qdb.questions q ON q.qid = a.qid
-                 WHERE date(a.d) BETWEEN ? AND ?
+                 WHERE date(a.d) IS NOT NULL
                  GROUP BY m, d
-            """, (uid, uid, dates[0], dates[-1]))
+            """, (uid, uid))
+            # 脏日期（未来时间）夹回今天；无法解析的行跳过；用全部有效行（含 excluded 模块）里最早的
+            # 一天作为全部时间的起点。
+            clean = []
+            for r in rows:
+                d = r["d"]
+                try:
+                    dt = datetime.date.fromisoformat(d)
+                except (TypeError, ValueError):
+                    continue
+                if dt > end:
+                    dt = end
+                clean.append((r["m"], dt.isoformat(), int(r["n"] or 0), int(r["c"] or 0)))
+            if clean:
+                first = min(x[1] for x in clean)
+            else:
+                first = end_iso
+            start = datetime.date.fromisoformat(first)
+            if (end - start).days > 3659:
+                start = end - datetime.timedelta(days=3659)
+            days = (end - start).days + 1
+            dates = [(start + datetime.timedelta(days=i)).isoformat() for i in range(days)]
             idx = {d: i for i, d in enumerate(dates)}
             counts_by = {m: [0] * days for m in TREND_MODULES}
             hits_by = {m: [0] * days for m in TREND_MODULES}
             excluded = 0
-            for r in rows:
-                m, d = r["m"], r["d"]
-                n, c = int(r["n"] or 0), int(r["c"] or 0)
+            for m, d, n, c in clean:
                 if m in counts_by and d in idx:
                     counts_by[m][idx[d]] += n
                     hits_by[m][idx[d]] += c
@@ -5769,10 +5814,18 @@ class Handler(BaseHTTPRequestHandler):
                                                   ELSE it.graded_at END)=?
                                     AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0
                                     AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>'')""", (uid, t))["n"]
+        # 错题复习池：所有做错过的题（s.wrong>0，含已掌握 cleared），与 /api/next?mode=wrongreview 同口径；
+        # 可带 module / category 缩小范围，供复习设置页提示「当前范围有多少题」。
+        cond, cond_args = build_where(p.get("module"), p.get("category"), None)
+        cond += discard_filter(uid)          # 与 /api/next 一致：被丢弃的题不参与抽题，也不计入池
+        wrong_pool = q_one(f"""SELECT COUNT(*) n FROM qdb.questions q
+                               JOIN srs s ON s.qid=q.qid AND s.user_id=?
+                               WHERE s.wrong>0{cond}""", (uid, *cond_args))["n"]
         return self._send(200, {"today": today_n, "plan": plan,
                                 "pacing": get_user_setting(uid, "review_pacing", "std") or "std",
                                 "review_settings": review_cfg,
                                 "completed_today": completed_today,
+                                "wrong_pool": wrong_pool,
                                 "remaining_today": max(0, review_cfg["daily_limit"] - completed_today)})
 
     def api_doubt(self, p):
@@ -6433,7 +6486,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send(500, {"error": "恢复失败：%s" % e})
 
-    PREFS_KEYS = ("limits", "limitOn", "theme", "fontscale", "focus", "navfit",
+    PREFS_KEYS = ("limits", "limitOn", "theme", "fontscale", "focus", "navfit", "floatOn",
                   "answerMode", "readw", "sessionSize", "rmouse", "seen")
 
     def api_workspace(self, p):

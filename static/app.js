@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261217c';
+const APP_VER = 'shixizhi-1.0.0-preview.20261218a';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -72,6 +72,7 @@ function setViewAs(uid, name) {
   // 顶栏 / 侧栏立刻跟着切换：退出查看或切人时不用等下一次路由
   try { renderCoachShell(); } catch (e) { }
   try { renderNav(); syncWorkspaceSignature(); } catch (e) { }
+  try { stFloatRender(); } catch (e) { }   // 代看时隐藏我的学习时长悬浮窗，退出后再显示
 }
 /* 代看时侧栏只留「看数据」的入口：答题类（练习/复习/模考）、设置、陪伴者本身都收起来，
    避免点进去一个注定不能用的页面。 */
@@ -245,7 +246,7 @@ function downloadMd(filename, text) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
 
-const MODE_LABEL = { new: '新题', mix: '智能复习', review: '复习', wrong: '错题重练', wrongredo: '错题重练', fav: '收藏练习', material: '材料组题', exam: '模拟考试' };
+const MODE_LABEL = { new: '新题', mix: '智能复习', review: '复习', wrong: '错题重练', wrongredo: '错题重练', wrongreview: '错题复习', fav: '收藏练习', material: '材料组题', exam: '模拟考试' };
 /* 记忆曲线四档：值对应 SM2 评分（1 again / 3 hard / 4 good / 5 easy），顺序对应键盘 1/2/3/4 */
 const GRADE_DEF = [{ v: 1, n: '忘记', key: 'again' }, { v: 3, n: '困难', key: 'hard' }, { v: 4, n: '一般', key: 'good' }, { v: 5, n: '熟悉', key: 'easy' }];
 let REVIEW_PREFS = { daily_limit: 40, intervals: { again: 1, hard: 1, good: 3, easy: 5 } };
@@ -328,8 +329,8 @@ function setAnswerMode(m) {
   prefsPushNow().catch(e => console.warn('答题模式偏好同步失败：', e));
 }
 function isDeferred(S) { return !!(S && S.answerMode === 'deferred' && !isRev(S)); }
-/* 复习态：mode=review，或通过「再复习今天做过的题」等入口进入的 ids 组 —— 可点选项作答（答对即跳题），也可凭回忆直接自评 */
-function isRev(S) { return !!S && (S.mode === 'review' || !!S.revMode); }
+/* 复习态：mode=review / wrongreview，或通过「再复习今天做过的题」等入口进入的 ids 组 —— 可点选项作答（答对即跳题），也可凭回忆直接自评 */
+function isRev(S) { return !!S && (S.mode === 'review' || S.mode === 'wrongreview' || !!S.revMode); }
 const ANSWER_MODE_TIP = {
   instant: '边答边对：选完选项立即显示对错与解析，再按记忆强度自评。',
   deferred: '先答后对：作答时不提示对错，整组做完交卷后给出正确率报告，可查看错题解析或全部解析。',
@@ -686,14 +687,21 @@ function dashboardLocalDay(offset = 0) {
 
 const DASH_HEAT_DAYS = 180;
 const DASH_HEAT_API = `/api/heatmap?days=${DASH_HEAT_DAYS}`;
-/* 各模块正确率趋势：窗口固定 30 天，接口一次取回日粒度（每日已判分题数 counts + 答对题数 hits），
-   三档（1 天 / 3 天 / 一周）前端本地分桶，切档零请求；小数只在 trendPct(c, n) 算一次。 */
-const TREND_API = '/api/stats/module-trend?days=30';
-const TREND_GRAN_KEY = 'kg_trend_gran';
-const TREND_GRAN_NAME = { 1: '1 天', 3: '3 天', 7: '一周' };
+/* 各模块正确率趋势：接口一次返回从最早有效作答日到今天的全量日粒度数据（每日已判分题数 counts +
+   答对题数 hits），前端本地切片（全部 / 本月 / 自定义日期）与分桶（按日 / 每 N 天合并），切换零请求；
+   小数只在 trendPct(c, n) 算一次。 */
+const TREND_API = '/api/stats/module-trend';
+const TREND_RANGE_KEY = 'kg_trend_range';          // 'all' | 'month' | 'custom'
+const TREND_FROM_KEY = 'kg_trend_from';            // 自定义起止（YYYY-MM-DD）
+const TREND_TO_KEY = 'kg_trend_to';
+const TREND_GRAN_KEY = 'kg_trend_gran';            // '1' | '3' | '7' | 'custom'
+const TREND_GRAN_N_KEY = 'kg_trend_gran_n';        // 自定义合并天数 2..31
+const TREND_GRAN_MIN = 2;
+const TREND_GRAN_MAX = 31;
+const TREND_RANGE_NAME = { all: '全部时间', month: '本月', custom: '自定义' };
 const TREND_MOD_NAMES = ['判断推理', '言语理解与表达', '数量关系', '资料分析', '常识判断', '政治理论'];
-const TREND_DAYS = 30;
 const TREND_PL = 38;                       // Y 轴标签恒为 0%..100%（≤4 字符）→ PL 固定 38，不随数据变
+const TREND_DOT_MAX = 45;                  // 桶数 ≤ 45 时逐点画圆点；更多时只标末点与悬停点
 const isInt = v => typeof v === 'number' && Number.isInteger(v);
 
 function bindDashboardHeatmap(body, request) {
@@ -777,24 +785,27 @@ function bindDashboardHeatmap(body, request) {
   load(request);
 }
 
-/* ===== 各模块正确率趋势（总览整行折线卡） =====
-   视觉见视觉规范 §1–§6（线 2px 真折线、点/坐标轴几何、固定 0–100% 量程、三态），行为见体验规范 §1–§5。
+/* ===== 各模块正确率趋势（总览整行卡：左侧模块排行 + 右侧单模块趋势图） =====
    实现要点（改之前先看这条）：
-   - 数值与窗口只信响应：dates / modules[].counts(每日已判分题数) / modules[].hits(每日答对题数)
-     全来自 /api/stats/module-trend，前端不 new Date() 推算窗口，也不读任何服务端百分比（接口不给 acc）；
+   - 数据只信响应：/api/stats/module-trend 一次返回从最早有效作答日到今天的日粒度序列
+     （dates / modules[].counts 每日已判分题数 / modules[].hits 每日答对题数），前端不 new Date() 推算窗口；
+   - 统计范围三档（全部 / 本月 / 自定义日期）与合并粒度（按日 / 3 天 / 7 天 / 自定义每 N 天）全部本地切片、
+     本地分桶，切换零请求；范围与粒度记在 localStorage（kg_trend_range / kg_trend_from / kg_trend_to /
+     kg_trend_gran / kg_trend_gran_n）；
    - 唯一舍入入口 trendPct(c, n)（1 位小数、整数省 .0、夹 0.1–99.9、n<=0 → null）：
-     tooltip 主值 / 图例 / live 播报 / sr 表 / svg 摘要全部调它，别处不得再算百分比；
-   - null 只由「桶内已判分题数 Σn === 0」判定，0% 是有效值（有线、有点、图例写 0%）；
-   - 三档同一 30 天窗口、切档零请求：trendBuckets() 从今天往回对齐（不足一桶的短桶放最旧端），末桶恒以今天收尾；
-     桶值 = Σc / Σn（题数加权，不是每日百分比的算术平均）；
-   - 坐标 1:1：按 #viz-plot 实测宽度绘制（viewBox 宽高 = 实际像素），绝不用固定 viewBox 缩放，
-     否则 11px 刻度在手机上会被缩成 5px；Y 轴恒 0–100%、恒 5 条网格 0/25/50/75/100、PL 恒 38，
-     加载 / 空 / 有数据 / 切档 / 悬停全是同一副坐标轴（刻度像素位置逐像素一致）；
-   - DOM：`#viz-gran` 与 `.viz-tip` 常驻不重建，重绘只替换 `.viz-canvas` 的 innerHTML（避开「重绘后 tooltip 被冲掉」的坑）。 */
+     tooltip 主值 / 排行 / 详情大号正确率 / live 播报 / sr 表 / 摘要全部调它，别处不得再算百分比；
+   - null 只由「桶内已判分题数 Σn === 0」判定，0% 是有效值（有线、有点、写 0%）；
+   - 桶值 = Σc / Σn（题数加权，不是每日百分比的算术平均）；trendBuckets() 从最新一天往回对齐，
+     最旧一桶可能不足 N 天；桶标签用桶末日期，tooltip 标题用整段区间；
+   - 坐标 1:1：按 #viz-plot 实测宽度绘制（viewBox 宽高 = 实际像素），Y 轴恒 0–100%、恒 5 条网格
+     0/25/50/75/100、PL 恒 38，加载 / 空 / 有数据三态同一副坐标轴；
+   - 配色按模块顺序绑定 --viz-cat-1..6（不按排名换色）；当前选中模块色以 viz-cat-N 挂在卡片根节点上，
+     曲线 / 面积 / 均值线 / 圆点 / 气泡都吃 var(--c)；
+   - DOM：`#viz-range` / `#viz-gran` / `.tr-tip` 常驻不重建，重绘只替换 `.tr-canvas` 的 innerHTML。 */
 
 function isoMD(iso) { return (+iso.slice(5, 7)) + '/' + (+iso.slice(8, 10)); }
 
-/* 正确率显示的唯一入口（tooltip 主值 / 图例 / 播报 / sr 表 / 摘要共用）：
+/* 正确率显示的唯一入口（排行 / 详情 / tooltip / 播报 / sr 表 / 摘要共用）：
    n<=0 → null（显示 "—"）；c<=0 → "0%"；c>=n → "100%"；其余 1 位小数四舍五入并夹 0.1–99.9。
    整数运算定 1 位小数（Math.round 对 .5 一律进位，无 half-even 歧义）；整数端点省略 .0。 */
 function trendPct(c, n) {
@@ -806,18 +817,77 @@ function trendPct(c, n) {
   return (v === Math.round(v) ? String(v) : v.toFixed(1)) + '%';
 }
 
-/* 分桶：桶 j = 0..M-1（由旧到新），从今天往回每 g 天一桶，最旧一桶可能不足 g 天。
-   N=30 → 1 天 30 桶 / 3 天 10 桶 / 一周 5 桶（最左 2 天 + 4 个满 7 天，短桶放最旧端，最近恒为完整一桶）。
-   桶内分子分母分别累加：Σn === 0 → null（无数据）；Σn > 0 → { c: Σhits, n: Σcounts }（c=0 也是有效 0%）。 */
+/* 连续日期序列（含首尾）：fromISO / toISO 必须是 YYYY-MM-DD；非法、反向或跨度 > 4000 天返回 []。 */
+function trendDateList(fromISO, toISO) {
+  const out = [];
+  const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fromISO || ''));
+  const b = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(toISO || ''));
+  if (!a || !b) return out;
+  let t = Date.UTC(+a[1], +a[2] - 1, +a[3]);
+  const end = Date.UTC(+b[1], +b[2] - 1, +b[3]);
+  if (!(t <= end) || end - t > 86400000 * 4000) return out;
+  while (t <= end) {
+    out.push(new Date(t).toISOString().slice(0, 10));
+    t += 86400000;
+  }
+  return out;
+}
+
+/* 切片：按 [fromISO, toISO] 逐日重建六模块的 counts / hits；数据之前/之外的日子补 0。
+   调用方负责把日期夹进合理范围（trendRangeBounds 已处理；本月允许从 1 日开始补 0 天）。 */
+function trendSlice(data, fromISO, toISO) {
+  const dates = trendDateList(fromISO, toISO);
+  const pos = {};
+  data.dates.forEach((d, i) => { pos[d] = i; });
+  const modules = data.modules.map(x => {
+    const counts = dates.map(d => pos[d] === undefined ? 0 : x.counts[pos[d]]);
+    const hits = dates.map(d => pos[d] === undefined ? 0 : x.hits[pos[d]]);
+    return {
+      m: x.m,
+      counts,
+      hits,
+      n: counts.reduce((a, v) => a + v, 0),
+      c: hits.reduce((a, v) => a + v, 0),
+    };
+  });
+  return { from: dates[0] || fromISO, to: dates[dates.length - 1] || toISO, dates, modules };
+}
+
+/* 时间范围解析（纯函数）：all = 最早有效作答日..今天；month = 本月 1 日..今天
+   （数据首答晚于 1 日时 1 日~首答前补 0 天）；custom = 用户日期夹进 [data.from, data.to]，
+   空/非法回退整段，from > to 时收拢到 to（不出现反向空区间）。 */
+function trendRangeBounds(data, key, cFrom, cTo) {
+  if (key === 'month') {
+    const first = data.to.slice(0, 8) + '01';
+    return { from: first <= data.to ? first : data.to, to: data.to };
+  }
+  if (key === 'custom') {
+    const isD = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+    let from = isD(cFrom) ? String(cFrom) : data.from;
+    let to = isD(cTo) ? String(cTo) : data.to;
+    if (from < data.from) from = data.from;
+    if (from > data.to) from = data.to;
+    if (to > data.to) to = data.to;
+    if (to < data.from) to = data.from;
+    if (from > to) from = to;
+    return { from, to };
+  }
+  return { from: data.from, to: data.to };
+}
+
+/* 分桶：桶 j = 0..M-1（由旧到新），从最新一天往回每 g 天一桶，最旧一桶可能不足 g 天。
+   桶内分子分母分别累加：Σn === 0 → null（无作答）；Σn > 0 → { c: Σhits, n: Σcounts }（c=0 也是有效 0%）。
+   label 用桶末日期（X 轴刻度够短），完整区间由 trendTipTitle 给出。 */
 function trendBuckets(mods, dates, g) {
-  const N = dates.length, M = Math.ceil(N / g), out = [];
+  const step = Math.max(1, Math.round(+g || 1));
+  const N = dates.length, M = Math.ceil(N / step), out = [];
   for (let j = 0; j < M; j++) {
-    const s = N - (M - j) * g;
-    const a = Math.max(0, s), b = Math.min(N - 1, s + g - 1);
+    const s = N - (M - j) * step;
+    const a = Math.max(0, s), b = Math.min(N - 1, s + step - 1);
     const vals = mods.map(x => {
       let n = 0, c = 0;
       for (let i = a; i <= b; i++) { n += x.counts[i]; c += x.hits[i]; }
-      return n > 0 ? { c, n } : null;          // 只由 n>0 判空，绝不看 c（0% 是有效值）
+      return n > 0 ? { c, n } : null;
     });
     out.push({ a, b, days: b - a + 1, end: dates[b], label: isoMD(dates[b]), vals });
   }
@@ -832,21 +902,65 @@ function trendTipTitle(bk, dates) {
 }
 function trendSpokenDate(iso) { return (+iso.slice(5, 7)) + '月' + (+iso.slice(8, 10)) + '日'; }
 
-/* 档位记忆：kg_trend_gran ∈ {'1','3','7'}，读失败/非法值一律回退 1 天（同 kg_theme 等本地偏好的写法）。 */
-function trendReadGran() {
-  try { const v = +localStorage.getItem(TREND_GRAN_KEY); return v === 3 || v === 7 ? v : 1; } catch (e) { return 1; }
+/* ---------- 本地偏好：范围 / 自定义起止 / 合并粒度 ---------- */
+function trendReadRange() {
+  try { const v = localStorage.getItem(TREND_RANGE_KEY); return v === 'month' || v === 'custom' ? v : 'all'; } catch (e) { return 'all'; }
 }
-function trendSaveGran(g) { try { localStorage.setItem(TREND_GRAN_KEY, String(g)); } catch (e) { } }
+function trendSaveRange(v) { try { localStorage.setItem(TREND_RANGE_KEY, v); } catch (e) { } }
+function trendReadDate(key) {
+  try { const v = localStorage.getItem(key) || ''; return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : ''; } catch (e) { return ''; }
+}
+function trendSaveDate(key, v) { try { if (v) localStorage.setItem(key, v); } catch (e) { } }
+function trendReadGranMode() {
+  try { const v = localStorage.getItem(TREND_GRAN_KEY); return v === '3' || v === '7' || v === 'custom' ? v : '1'; } catch (e) { return '1'; }
+}
+function trendSaveGranMode(v) { try { localStorage.setItem(TREND_GRAN_KEY, v); } catch (e) { } }
+function trendReadGranN() {
+  try { return Math.max(TREND_GRAN_MIN, Math.min(TREND_GRAN_MAX, Math.round(+localStorage.getItem(TREND_GRAN_N_KEY) || 5))); } catch (e) { return 5; }
+}
+function trendSaveGranN(n) { try { localStorage.setItem(TREND_GRAN_N_KEY, String(n)); } catch (e) { } }
 
-/* 响应校验（严格：坏数据一律走错误态，绝不渲染脏图；旧 {total, counts} 形状必须被拒）。
-   契约：{ from, to, dates[30 'YYYY-MM-DD'], modules[6] 按 TREND_MOD_NAMES 顺序 { m, n, c, counts[30], hits[30] }, excluded }；
+/* 合并天数：预设 1 / 3 / 7；custom 用输入的 N，夹在 2..31。 */
+function trendGranDays(mode, n) {
+  if (mode === 'custom') return Math.max(TREND_GRAN_MIN, Math.min(TREND_GRAN_MAX, Math.round(+n || 5)));
+  return mode === '3' || mode === '7' ? +mode : 1;
+}
+
+/* 排行：按所选范围整体正确率（Σc/Σn）从高到低；没有作答（n=0）的模块沉底；
+   正确率相同按模块原始顺序（= 配色绑定顺序）稳定排列。 */
+function trendRank(mods) {
+  return mods.map((x, idx) => ({
+    idx, m: x.m, n: x.n, c: x.c, rate: x.n > 0 ? x.c / x.n : null,
+  })).sort((a, b) => {
+    if ((a.rate == null) !== (b.rate == null)) return a.rate == null ? 1 : -1;
+    if (a.rate != null && b.rate !== a.rate) return b.rate - a.rate;
+    return a.idx - b.idx;
+  });
+}
+
+/* 所选范围末尾最近 days 天的该模块正确率（不足 days 天就取全部）；Σn === 0 → null。 */
+function trendRecent(mod, days) {
+  const N = mod.counts.length, from = Math.max(0, N - days);
+  let c = 0, n = 0;
+  for (let i = from; i < N; i++) { c += mod.hits[i]; n += mod.counts[i]; }
+  return n > 0 ? { c, n, pct: trendPct(c, n) } : null;
+}
+
+/* 响应校验（严格：坏数据一律走错误态，绝不渲染脏图）。
+   契约：{ from, to, dates[连续日 'YYYY-MM-DD'], modules[6] 按 TREND_MOD_NAMES 顺序 { m, n, c, counts[], hits[] }, excluded }；
    每模块 counts[i]/hits[i] 为非负整数且 hits[i] <= counts[i]，n === Σcounts、c === Σhits（都不允许 null）；
-   n=0 / c=0 合法（n=0 → 该模块整条 null；c=0 且 n>0 → 全 0% 有效态）。 */
+   n=0 / c=0 合法（n=0 → 该模块无作答；c=0 且 n>0 → 全 0% 有效态）。 */
 function trendValid(d) {
   if (!d || typeof d !== 'object') return false;
-  if (!Array.isArray(d.dates) || d.dates.length !== TREND_DAYS) return false;
+  if (!Array.isArray(d.dates) || !d.dates.length || d.dates.length > 4000) return false;
   if (d.from !== d.dates[0] || d.to !== d.dates[d.dates.length - 1]) return false;
   if (!d.dates.every((x, i) => /^\d{4}-\d{2}-\d{2}$/.test(String(x)) && (i === 0 || d.dates[i - 1] < x))) return false;
+  for (let i = 1; i < d.dates.length; i++) {
+    const a = d.dates[i - 1], b = d.dates[i];
+    const ta = Date.UTC(+a.slice(0, 4), +a.slice(5, 7) - 1, +a.slice(8, 10));
+    const tb = Date.UTC(+b.slice(0, 4), +b.slice(5, 7) - 1, +b.slice(8, 10));
+    if (tb - ta !== 86400000) return false;
+  }
   if (!Array.isArray(d.modules) || d.modules.length !== TREND_MOD_NAMES.length) return false;
   if (d.modules.some((x, i) => !x || x.m !== TREND_MOD_NAMES[i])) return false;
   if (!d.modules.every(x => {
@@ -868,191 +982,216 @@ function trendMods(data) {
   }));
 }
 
-/* 分类色绑定：按模块顺序取 --viz-cat-1..6，不按模块名硬编码、不按题量排名；第 7 位起循环并叠虚线。 */
+/* 分类色绑定：按模块顺序取 --viz-cat-1..6，不按模块名硬编码、不按正确率排名；第 7 位起循环并叠虚线。 */
 function trendCatClass(i) { return 'viz-cat-' + (i % 6 + 1) + (i >= 6 ? ' viz-dash' : ''); }
 
-/* tooltip 定位（纯函数，便于单测）：默认贴竖线右侧、top 恒 14px（不跟鼠标 y 抖）；
+/* tooltip 定位（纯函数，便于单测）：默认贴竖线右侧、top 恒 8px（不跟鼠标 y 抖）；
    右侧放不下翻到左侧；left 夹在 [4, W − tw − 4]，top 夹在 [4, max(4, y1 − th)]，保证标题行永不被裁。 */
 function trendPlaceTip(geo, hi, tw, th) {
   const cx = geo.X(hi);
   let left = cx + 12;
   if (left + tw > geo.W - 4) left = cx - 12 - tw;
   left = Math.max(4, Math.min(left, Math.max(4, geo.W - tw - 4)));
-  const top = Math.max(4, Math.min(14, Math.max(4, geo.y1 - th)));
+  const top = Math.max(4, Math.min(8, Math.max(4, geo.y1 - th)));
   return { left, top };
 }
 
-/* 图例（纯只读）：顺序 = 折线绘制序 = tooltip 行序；值 = 30 天整体正确率 trendPct(c, n)（三档不变，不重建）。
-   30 天 Σn === 0（含整卡空态）→ `—` + .is-null（不写 0：没有样本就没有正确率）；全 0% 是有效值，照写 `0%`。 */
-function trendLegendHtml(mods) {
-  return mods.map((x, i) => {
-    const val = trendPct(x.c, x.n);
-    return '<li' + (val == null ? ' class="is-null"' : '') + '>'
-      + '<i class="viz-swatch ' + trendCatClass(i) + '"></i>'
-      + '<span class="viz-name" title="' + esc(x.m) + '">' + esc(x.m) + '</span>'
-      + '<strong>' + (val == null ? '—' : val) + '</strong></li>';
-  }).join('');
+/* tooltip 内容（单模块）：si = 选中模块下标，m = 模块名；标题 = 该点日期/区间；
+   有数据 → 主值正确率 + `对/总 题`；无数据 → 无作答。 */
+function trendTipHtml(bk, si, m, dates) {
+  const head = '<div class="tr-tip-h">' + trendTipTitle(bk, dates) + '</div>';
+  const v = bk.vals[si];
+  if (!v) return head + '<div class="tr-tip-empty">无作答</div>';
+  return head + '<div class="tr-tip-v"><b>' + trendPct(v.c, v.n) + '</b><span>' + v.c + ' / ' + v.n + ' 题</span></div>';
 }
 
-/* tooltip 内容（与读屏播报同一份数据；aria-hidden 的纯视觉副本）。行序恒为模块序，永不按数值排序。
-   4 列：色点 / 模块名 / 主值正确率（— 当无数据）/ 次值样本量 `对/总`（无数据行留空，不写 `— —`）。 */
-function trendTipHtml(bk, mods, dates) {
-  const rows = mods.map((x, i) => {
-    const v = bk.vals[i];
-    const val = v == null ? null : trendPct(v.c, v.n);
-    return '<div class="viz-tip-row' + (val == null ? ' is-null' : '') + ' ' + trendCatClass(i) + '">'
-      + '<i></i><span>' + esc(x.m) + '</span>'
-      + '<b>' + (val == null ? '—' : val) + '</b>'
-      + '<em>' + (val == null ? '' : v.c + '/' + v.n) + '</em></div>';
-  }).join('');
-  return '<div class="viz-tip-h">' + trendTipTitle(bk, dates) + '</div>' + rows;
-}
-
-/* 读屏播报文案（#viz-trend-live）：逐模块读「正确率（对/总 题）」；无数据的模块读「无数据」（桶内 Σn=0）；
-   6 行全 null（整桶无任何作答）单独一句「各模块均无作答记录。」；全 0% 是有效数据，照常逐项读 0%。 */
-function trendLiveText(bk, mods, dates) {
+/* 读屏播报文案（#viz-trend-live）：单点读「12月5日：模块 正确率 66.7%（2/3 题）。」，合并桶读区间与天数。 */
+function trendLiveText(bk, si, m, dates) {
   const head = bk.days === 1
     ? trendSpokenDate(dates[bk.a])
     : trendSpokenDate(dates[bk.a]) + '至' + trendSpokenDate(dates[bk.b]) + '（' + bk.days + ' 天）';
-  if (bk.vals.every(v => v == null)) return head + '：各模块均无作答记录。';
-  return head + '：' + mods.map((x, i) => {
-    const v = bk.vals[i];
-    const val = v == null ? null : trendPct(v.c, v.n);
-    return val == null ? x.m + ' 无数据' : x.m + ' ' + val + '（' + v.c + '/' + v.n + ' 题）';
-  }).join('，') + '。';
+  const v = bk.vals[si];
+  if (!v) return head + '：' + m + '无作答。';
+  return head + '：' + m + '正确率 ' + trendPct(v.c, v.n) + '（' + v.c + '/' + v.n + ' 题）。';
 }
 
-/* svg[role=img] 的摘要（箭头读屏与图像模式的等价文本）：30 天整体正确率，题数加权（Σc/Σn）。 */
-function trendSummary(mods, emptyAll) {
-  if (emptyAll) return '近 30 天还没有作答记录。';
-  return '近 30 天各模块正确率（首答口径，题数加权）：'
-    + mods.map(x => {
-      const val = trendPct(x.c, x.n);
-      return val == null ? x.m + ' 无数据' : x.m + ' ' + val + '（' + x.c + '/' + x.n + ' 题）';
-    }).join('，') + '。';
+/* svg[role=img] 摘要（图像模式等价文本）：范围 + 当前模块 + 所选范围整体正确率。 */
+function trendSummary(mod, rangeDesc) {
+  const val = trendPct(mod.c, mod.n);
+  return rangeDesc + ' ' + mod.m + (val == null ? ' 无作答记录' : ' 正确率 ' + val + '（' + mod.c + '/' + mod.n + ' 题）');
 }
 
-/* sr-only 数据表：固定为 1 天档全量明细（切档不重写），单元格「66.7%（2/3）」/「—」，
-   合计行 = 30 天整体 trendPct(Σc, Σn)（与图例同值）。 */
-function trendTableHtml(mods, dates) {
+/* sr-only 数据表：按当前合并粒度列出所选范围内每个时间段 × 六模块；超过 400 行不生成（sr-only 只在
+   极端跨度按日展示时省略，避免 DOM 膨胀）。单元格「66.7%（2/3）」/「—」，合计行 = 所选范围整体。 */
+function trendTableHtml(bkts, mods, dates, rangeDesc, gran) {
+  if (bkts.length > 400) return '';
   const cell = v => v == null ? '—' : (trendPct(v.c, v.n) + '（' + v.c + '/' + v.n + '）');
-  const head = '<tr><th scope="col">日期</th>' + mods.map(x => '<th scope="col">' + esc(x.m) + '</th>').join('') + '</tr>';
-  const body = dates.map((d, i) => '<tr><th scope="row">' + d + '</th>'
-    + mods.map(x => '<td>' + cell(x.counts[i] > 0 ? { c: x.hits[i], n: x.counts[i] } : null) + '</td>').join('') + '</tr>').join('');
-  const foot = '<tr><th scope="row">合计</th>'
-    + mods.map(x => '<td>' + cell(x.n > 0 ? { c: x.c, n: x.n } : null) + '</td>').join('') + '</tr>';
-  return '<table><caption>近 30 天各模块每日正确率（首答口径；答对/已判分）</caption>'
+  const head = '<tr><th scope="col">时间</th>' + mods.map(x => '<th scope="col">' + esc(x.m) + '</th>').join('') + '</tr>';
+  const body = bkts.map(bk => {
+    const label = bk.days === 1 ? dates[bk.a] : dates[bk.a] + ' 至 ' + dates[bk.b] + '（' + bk.days + ' 天）';
+    return '<tr><th scope="row">' + label + '</th>' + mods.map((x, si) => '<td>' + cell(bk.vals[si]) + '</td>').join('') + '</tr>';
+  }).join('');
+  const foot = '<tr><th scope="row">合计</th>' + mods.map(x => '<td>' + cell(x.n > 0 ? { c: x.c, n: x.n } : null) + '</td>').join('') + '</tr>';
+  return '<table><caption>' + esc(rangeDesc) + '各模块正确率（首答口径；答对/已判分；'
+    + (gran > 1 ? gran + ' 天合并' : '按日') + '）</caption>'
     + '<thead>' + head + '</thead><tbody>' + body + '</tbody><tfoot>' + foot + '</tfoot></table>';
 }
 
+/* 平滑曲线（Catmull-Rom 近似，t=0.17）：控制点 y 夹在 [y0, y1] 内，避免 0% / 100% 极值处冲出坐标轴；
+   单点返回 ''（只画圆点不画线）。 */
+function trendSmoothPath(pts, y0, y1) {
+  if (pts.length < 2) return '';
+  const lo = y0 == null ? -Infinity : y0, hi = y1 == null ? Infinity : y1;
+  const cl = v => Math.max(lo, Math.min(hi, v));
+  let d = 'M' + pts[0].x.toFixed(1) + ',' + pts[0].y.toFixed(1);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    const t = 0.17;
+    const c1x = p1.x + (p2.x - p0.x) * t, c1y = cl(p1.y + (p2.y - p0.y) * t);
+    const c2x = p2.x - (p3.x - p1.x) * t, c2y = cl(p2.y - (p3.y - p1.y) * t);
+    d += 'C' + c1x.toFixed(1) + ',' + c1y.toFixed(1) + ' ' + c2x.toFixed(1) + ',' + c2y.toFixed(1) + ' ' + p2.x.toFixed(1) + ',' + p2.y.toFixed(1);
+  }
+  return d;
+}
+
 /* 固定坐标系（加载态 / 空态 / 有数据态共用同一副坐标轴，不随数据动量程）：
-   Y 轴恒 0–100%、恒 5 条水平网格（0/25/50/75/100%）、刻度 x = PL − 6、垂直居中于网格线，PL 恒 38。
-   加载 / 空态只画这套坐标系（无曲线、无点）；有数据态在 trendDrawSvg 里画的是同一套。 */
+   Y 轴恒 0–100%、恒 5 条水平网格（0/25/50/75/100%）、刻度 x = PL − 6，PL 恒 38；宽档 H206 / 窄档 H184。 */
 function trendFrameSvg(W) {
-  const H = W < 620 ? 176 : 220, PL = TREND_PL, PR = 12, PT = 14, PB = 26;
+  const narrow = W < 620;
+  const H = narrow ? 184 : 206, PL = TREND_PL, PR = 14, PT = 16, PB = 28;
   const x0 = PL, x1 = W - PR, y0 = PT, y1 = H - PB;
-  let s = '<svg class="viz-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" aria-hidden="true">';
+  let s = '<svg class="tr-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" aria-hidden="true">';
   for (let t = 0; t <= 4; t++) {
     const y = (y1 - (t / 4) * (y1 - y0)).toFixed(1);
-    s += '<line class="viz-grid' + (t === 0 ? ' is-base' : '') + '" x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y + '"/>';
-    s += '<text class="viz-axis" x="' + (PL - 6) + '" y="' + (+y + 3.6).toFixed(1) + '" text-anchor="end">' + (t * 25) + '%</text>';
+    s += '<line class="tr-grid' + (t === 0 ? ' is-base' : '') + '" x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y + '"/>';
+    s += '<text class="tr-axis" x="' + (PL - 6) + '" y="' + (+y + 3.6).toFixed(1) + '" text-anchor="end">' + (t * 25) + '%</text>';
   }
   return s + '</svg>';
 }
 
-/* 折线图：坐标单位 = CSS px，1:1 绘制（W 由 #viz-plot 实测宽度取整），不做固定 viewBox 缩放。
-   返回 { empty, svg, geo }；geo 供命中/竖线/tooltip 定位用，整卡空态时由调用方置 null。
-   Y 轴恒 0–100%（Y(v) = y1 − v/100 × (y1 − y0)），无自适应量程 / 无 nice step / 无「最大值 0 当空图」分支；
-   空不空只看数据层「所有模块 Σn === 0」，全 0% 是有线有点的正常有数据态。
-   null 断线（子路径 M 重开，不跨空档）；N ≤ 12 每非空点 r=2.4、末点 r=3.2；
-   N > 12 只画末点与**孤立点**（左右邻桶均 null / 越界）r=3.2，否则隔几天做一次就整段隐形。 */
-function trendDrawSvg(rows, mods, o) {
+/* 单模块趋势图（平滑折线 + 面积 + 均值虚线 + 题量圆点 + 末点气泡）。返回 { empty, svg, geo }；
+   Y 轴恒 0–100%（Y(v) = y1 − v/100 × (y1 − y0)）；空不空只看「有没有非空桶」，全 0% 是有线有点的有效态。
+   - 跨过无作答的桶连成一条趋势（null 不再断线，圆点只标有作答的桶）；
+   - 圆点大小随当期题量 n 增大：r = 2.1 + min(1.8, sqrt(n) × 0.16)，末点再加 0.5 并带外环；
+   - 桶数 ≤ TREND_DOT_MAX（45）时逐点画圆点；更多时只标末点与悬停点，避免稠密成串；
+   - 末点气泡贴最后一个非空点（最新一段没作答时落在最近一次有作答的点上），不写「今天」假值；
+   - 均值虚线 = 所选范围整体正确率（total.c / total.n），total.n === 0 不画；
+   - 坐标单位 = CSS px，1:1 绘制（W 由 #viz-plot 实测宽度取整），不做固定 viewBox 缩放。 */
+function trendDrawSvg(bkts, si, o) {
   o = o || {};
   const W = Math.round(o.W || 0);
-  if (!(W > 0)) return null;             // 还没量到宽度就不画（避免画出一张 0 宽的图）
+  if (!(W > 0)) return null;
   const narrow = W < 620;
-  const H = o.H || (narrow ? 176 : 220);
-  const PT = 14, PB = 26, PR = 12, PL = TREND_PL;
-  const N = rows.length;
+  const H = o.H || (narrow ? 184 : 206);
+  const PL = TREND_PL, PR = 14, PT = 16, PB = 28;
   const x0 = PL, x1 = W - PR, y0 = PT, y1 = H - PB;
+  const N = bkts.length;
   const Y = v => y1 - (v / 100) * (y1 - y0);
   const pitch = N > 1 ? (x1 - x0) / (N - 1) : 0;
   const X = i => N > 1 ? x0 + i * pitch : (x0 + x1) / 2;
   const hi = o.hi == null ? null : o.hi;
-  const head = '<svg class="viz-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H
-    + '" role="img" aria-label="' + esc(o.summary || '近 30 天各模块正确率趋势') + '">';
-  let s = head;
+  const total = o.total || null;
+  const rate = total && total.n > 0 ? (total.c / total.n) * 100 : null;
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    const v = bkts[i].vals[si];
+    if (v) pts.push({ i, x: X(i), y: Y((v.c / v.n) * 100), c: v.c, n: v.n });
+  }
+  const lastPt = pts.length ? pts[pts.length - 1] : null;
+  const empty = pts.length === 0;
+  let s = '<svg class="tr-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H
+    + '" role="img" aria-label="' + esc(o.summary || '各模块正确率趋势') + '">';
+  s += '<defs><linearGradient id="tr-grad" x1="0" y1="0" x2="0" y2="1">'
+    + '<stop offset="0" style="stop-color:var(--c);stop-opacity:.2"/>'
+    + '<stop offset="1" style="stop-color:var(--c);stop-opacity:0"/></linearGradient></defs>';
   for (let t = 0; t <= 4; t++) {
     const v = t * 25, y = Y(v).toFixed(1);
-    s += '<line class="viz-grid' + (t === 0 ? ' is-base' : '') + '" x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y + '"/>';
-    s += '<text class="viz-axis" x="' + (PL - 6) + '" y="' + (+y + 3.6).toFixed(1) + '" text-anchor="end">' + v + '%</text>';
+    s += '<line class="tr-grid' + (t === 0 ? ' is-base' : '') + '" x1="' + x0 + '" y1="' + y + '" x2="' + x1 + '" y2="' + y + '"/>';
+    s += '<text class="tr-axis" x="' + (PL - 6) + '" y="' + (+y + 3.6).toFixed(1) + '" text-anchor="end">' + v + '%</text>';
   }
-  // 折线 + 圆点：按模块顺序依次绘制（交叠靠 surface 描边圆点与悬停高亮分辨，不做 dodge 偏移）
-  const dotAll = N <= 12;
-  const paths = [], dots = [];
-  mods.forEach((mod, si) => {
-    const vals = rows.map(r => { const v = r.vals[si]; return v == null ? null : (v.c / v.n) * 100; });
-    const cls = trendCatClass(si);
-    if (vals.every(v => v == null)) return;                    // 整条全 null（30 天无样本）：不画线不出点
-    let d = '', prev = -2, drawn = 0;
-    vals.forEach((v, i) => {
-      if (v == null) return;
-      d += (drawn === 0 || prev !== i - 1 ? 'M' : 'L') + X(i).toFixed(1) + ',' + Y(v).toFixed(1) + ' ';
-      prev = i; drawn++;
-    });
-    if (drawn > 1) paths.push('<path class="viz-line ' + cls + '" d="' + d.trim() + '"/>');   // 单点只画点不画线段
-    const lastIdx = vals.reduce((acc, v, i) => v == null ? acc : i, -1);
-    vals.forEach((v, i) => {
-      if (v == null) return;
-      const isLast = i === lastIdx;
-      const lone = (i === 0 || vals[i - 1] == null) && (i === N - 1 || vals[i + 1] == null);
-      if (!dotAll && !isLast && !lone) return;                // 30 桶只标末点与孤立点
-      const rad = hi === i ? 3.4 : isLast ? 3.2 : (!dotAll && lone ? 3.2 : 2.4);
-      dots.push('<circle class="viz-dot ' + cls + '" cx="' + X(i).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="' + rad + '"/>');
-    });
-  });
-  s += paths.join('');
+  if (rate != null) {
+    const ay = Y(rate).toFixed(1);
+    const ly = Math.max(10, Math.min(+ay - 5, y1 - 3)).toFixed(1);
+    s += '<line class="tr-avg" x1="' + x0 + '" y1="' + ay + '" x2="' + x1 + '" y2="' + ay + '"/>';
+    s += '<text class="tr-avg-l" x="' + (x0 + 4) + '" y="' + ly + '" text-anchor="start">均值 ' + trendPct(total.c, total.n) + '</text>';
+  }
+  if (pts.length > 1) {
+    const lineD = trendSmoothPath(pts, y0, y1);
+    s += '<path class="tr-area" d="' + lineD + 'L' + lastPt.x.toFixed(1) + ',' + y1 + 'L' + pts[0].x.toFixed(1) + ',' + y1 + 'Z"/>';
+    s += '<path class="tr-line" d="' + lineD + '"/>';
+  }
   if (hi != null && hi >= 0 && hi < N) {
     const cx = X(hi).toFixed(1);
-    s += '<line class="viz-cross" x1="' + cx + '" y1="' + y0 + '" x2="' + cx + '" y2="' + y1 + '"/>';
+    s += '<line class="tr-cross" x1="' + cx + '" y1="' + y0 + '" x2="' + cx + '" y2="' + y1 + '"/>';
   }
-  s += dots.join('');
+  const dotAll = N <= TREND_DOT_MAX;
+  pts.forEach(p => {
+    const isLast = p === lastPt;
+    if (!dotAll && !isLast && p.i !== hi) return;
+    const r = 2.1 + Math.min(1.8, Math.sqrt(p.n) * 0.16) + (isLast ? 0.5 : 0);
+    if (isLast) s += '<circle class="tr-ring" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (r + 3.4).toFixed(1) + '"/>';
+    s += '<circle class="tr-dot' + (isLast ? ' is-last' : '') + '" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + r.toFixed(1) + '"/>';
+  });
+  if (hi != null && hi >= 0 && hi < N) {
+    const hp = pts.find(p => p.i === hi);
+    if (hp) s += '<circle class="tr-dot is-hi" cx="' + hp.x.toFixed(1) + '" cy="' + hp.y.toFixed(1) + '" r="4.6"/>';
+  }
+  if (lastPt) {
+    const txt = trendPct(lastPt.c, lastPt.n);
+    const bw = Math.max(38, txt.length * 6.6 + 14), bh = 19;
+    const bx = Math.max(x0, Math.min(x1 - bw, lastPt.x - bw / 2));
+    const by = Math.max(1, lastPt.y - bh - 9);
+    s += '<rect class="tr-bub" x="' + bx.toFixed(1) + '" y="' + by.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh + '" rx="6"/>';
+    s += '<text class="tr-bub-t" x="' + (bx + bw / 2).toFixed(1) + '" y="' + (by + 13).toFixed(1) + '" text-anchor="middle">' + txt + '</text>';
+  }
   // X 标签：宽档 5 个（0、¼、½、¾、末）、窄档 3 个（首、中、末）；永不旋转，多天桶显示桶末日期
   const want = narrow ? 3 : 5;
   let idxs;
-  if (N <= want) idxs = rows.map((_, i) => i);
-  else if (want === 3) idxs = [0, Math.floor((N - 1) / 2), N - 1];
+  if (N <= want) idxs = bkts.map((_, i) => i);
+  else if (narrow) idxs = [0, Math.floor((N - 1) / 2), N - 1];
   else idxs = [0, Math.round((N - 1) / 4), Math.round((N - 1) / 2), Math.round((N - 1) * 3 / 4), N - 1];
   const seen = {};
   idxs.forEach(i => {
     if (seen[i]) return;
     seen[i] = 1;
     const anchor = N > 1 ? (i === 0 ? 'start' : i === N - 1 ? 'end' : 'middle') : 'middle';
-    s += '<text class="viz-axis" x="' + X(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '">' + rows[i].label + '</text>';
+    s += '<text class="tr-axis" x="' + X(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '">' + esc(bkts[i].label) + '</text>';
   });
-  // 整块透明命中层：按桶取最近索引（不是瞄 2px 的点）
-  s += '<rect class="viz-hit" x="' + x0 + '" y="' + y0 + '" width="' + (x1 - x0) + '" height="' + (y1 - y0) + '"/></svg>';
-  return { empty: false, svg: s, geo: { W, H, narrow, x0, x1, y0, y1, pitch, X, Y, hi } };
+  s += '<rect class="tr-hit" x="' + x0 + '" y="' + y0 + '" width="' + (x1 - x0) + '" height="' + (y1 - y0) + '"/></svg>';
+  return { empty, svg: s, geo: { W, H, narrow, x0, x1, y0, y1, pitch, X, Y, hi } };
 }
 
-/* 趋势卡控制器：读档位 → 加载态 → 等请求 → 校验 → 有数据 / 空 / 错误三态 → 绑定鼠标、触控、键盘、ResizeObserver。
-   单一状态对象 S；任何一次 hi 变化都同步三件事：重绘（竖线 + 点位放大）、tooltip 内容与定位、live 播报。 */
+/* 趋势卡控制器：读范围/粒度偏好 → 加载态 → 等请求 → 校验 → 有数据/空/错误三态 →
+   绑定排行点选、范围切换、日期输入、粒度切换、自定义天数、鼠标/触控/键盘读图与尺寸变化。
+   单一状态对象 S；切范围/切粒度只做本地切片与分桶，不重新请求。 */
 function bindTrendCard(root, request) {
   if (!root) return;
+  const listBox = root.querySelector('#viz-list');
+  const topBox = root.querySelector('#viz-top');
   const plot = root.querySelector('#viz-plot');
-  const canvas = plot ? plot.querySelector('.viz-canvas') : null;
-  const emptyEl = plot ? plot.querySelector('.viz-empty') : null;
-  const tip = plot ? plot.querySelector('.viz-tip') : null;
-  const legend = root.querySelector('.viz-legend');
+  const canvas = plot ? plot.querySelector('.tr-canvas') : null;
+  const emptyEl = plot ? plot.querySelector('.tr-empty') : null;
+  const tip = plot ? plot.querySelector('.tr-tip') : null;
+  const rangeBox = root.querySelector('#viz-range');
   const granBox = root.querySelector('#viz-gran');
+  const rangeCustom = root.querySelector('#viz-range-custom');
+  const granCustom = root.querySelector('#viz-gran-custom');
+  const fromInput = root.querySelector('#viz-from');
+  const toInput = root.querySelector('#viz-to');
+  const granNInput = root.querySelector('#viz-gran-n');
+  const rangeText = root.querySelector('#viz-range-text');
+  const footBox = root.querySelector('#viz-foot');
   const live = root.querySelector('#viz-trend-live');
   const tableBox = root.querySelector('#viz-trend-table');
-  if (!plot || !canvas || !tip || !legend || !granBox) return;
+  if (!listBox || !topBox || !plot || !canvas || !tip || !rangeBox || !granBox) return;
+  const rangeBtns = [...rangeBox.querySelectorAll('.seg-btn')];
   const granBtns = [...granBox.querySelectorAll('.seg-btn')];
 
   const S = {
-    state: 'loading', gran: trendReadGran(), data: null, mods: null, buckets: [],
-    hi: null, src: '', pinned: false, geo: null, width: 0, lastSpoken: '',
+    state: 'loading', data: null, view: null, mods: null, dates: [], buckets: [], rank: [],
+    range: trendReadRange(), from: trendReadDate(TREND_FROM_KEY), to: trendReadDate(TREND_TO_KEY),
+    granMode: trendReadGranMode(), granN: trendReadGranN(),
+    sel: 0, touchedSel: false, hi: null, src: '', pinned: false, geo: null, width: 0, lastSpoken: '',
   };
   let drag = false, granTimer = 0, focusAfterRetry = false;
 
@@ -1064,12 +1203,50 @@ function bindTrendCard(root, request) {
     live.textContent = text;
   }
 
-  function paintGran() {
-    granBtns.forEach(b => {
-      const on = +b.dataset.gran === S.gran;
+  function granDays() { return trendGranDays(S.granMode, S.granN); }
+  function defaultFrom() {
+    const ds = S.data ? S.data.dates : [];
+    return ds.length ? ds[Math.max(0, ds.length - 14)] : '';
+  }
+  function defaultTo() { return S.data ? S.data.to : ''; }
+
+  function rangeTitle() {
+    const v = S.view;
+    if (!v) return '全部时间';
+    if (v.key === 'custom') return '自定义 ' + isoMD(v.from) + '–' + isoMD(v.to);
+    return TREND_RANGE_NAME[v.key];
+  }
+  function rangeLine() {
+    const v = S.view;
+    if (!v) return '';
+    return isoMD(v.from) + ' – ' + isoMD(v.to) + ' · ' + S.dates.length + ' 天';
+  }
+
+  function paintControls() {
+    rangeBtns.forEach(b => {
+      const on = (b.dataset.range || 'all') === S.range;
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    granBtns.forEach(b => {
+      const on = (b.dataset.gran || '1') === S.granMode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (rangeCustom) rangeCustom.hidden = S.range !== 'custom';
+    if (granCustom) granCustom.hidden = S.granMode !== 'custom';
+    if (granNInput && document.activeElement !== granNInput) granNInput.value = String(S.granN);
+    if (fromInput && toInput) {
+      const d = S.data;
+      if (d) {
+        fromInput.min = d.from; fromInput.max = d.to;
+        toInput.min = d.from; toInput.max = d.to;
+      }
+      if (S.range === 'custom') {
+        fromInput.value = S.from || (d ? (S.view ? S.view.from : d.from) : '');
+        toInput.value = S.to || (d ? (S.view ? S.view.to : d.to) : '');
+      }
+    }
   }
 
   /* 只有「有数据」态才让绘图区可聚焦（空态/错误态/加载态无可读内容，不占 tab 顺序）。 */
@@ -1077,8 +1254,8 @@ function bindTrendCard(root, request) {
     if (interactive) {
       plot.setAttribute('role', 'group');
       plot.setAttribute('tabindex', '0');
-      plot.setAttribute('aria-label', '各模块正确率趋势折线图（' + TREND_GRAN_NAME[S.gran] + '，' + M
-        + ' 个时间点）。按左右方向键逐桶查看，Esc 收起提示。');
+      plot.setAttribute('aria-label', '各模块正确率趋势图（' + rangeTitle() + '，' + M
+        + ' 个时间点，每 ' + granDays() + ' 天合并）。按左右方向键逐点查看，Esc 收起提示。');
     } else {
       plot.removeAttribute('role');
       plot.removeAttribute('tabindex');
@@ -1087,20 +1264,62 @@ function bindTrendCard(root, request) {
     }
   }
 
-  function collapse() {
-    S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
-    tip.hidden = true;
-    if (S.state === 'ready') drawPlot();
+  function paintEmpty() {
+    if (!emptyEl) return;
+    if (S.state === 'loading') {
+      emptyEl.hidden = false; emptyEl.className = 'tr-empty is-loading';
+      emptyEl.textContent = '正在统计各模块正确率…';
+      return;
+    }
+    if (S.state === 'error') { emptyEl.hidden = true; return; }
+    const mod = S.mods ? S.mods[S.sel] : null;
+    if (S.state === 'empty') {
+      emptyEl.hidden = false; emptyEl.className = 'tr-empty';
+      emptyEl.textContent = '所选时间范围还没有作答记录';
+      return;
+    }
+    if (mod && mod.n === 0) {
+      emptyEl.hidden = false; emptyEl.className = 'tr-empty';
+      emptyEl.textContent = '该模块在所选时间范围内无作答';
+      return;
+    }
+    emptyEl.hidden = true;
+  }
+
+  function recomputeBuckets() {
+    S.buckets = trendBuckets(S.mods, S.dates, granDays());
+  }
+
+  /* 根据当前范围与粒度重算视图：范围解析 → 切片 → 排行 → 分桶；返回是否成功。 */
+  function computeView() {
+    if (!S.data) return false;
+    if (S.range === 'custom') {
+      if (!S.from) S.from = defaultFrom();
+      if (!S.to) S.to = defaultTo();
+      const cb = trendRangeBounds(S.data, 'custom', S.from, S.to);
+      S.from = cb.from; S.to = cb.to;
+      trendSaveDate(TREND_FROM_KEY, S.from); trendSaveDate(TREND_TO_KEY, S.to);
+    }
+    const bounds = trendRangeBounds(S.data, S.range, S.from, S.to);
+    const sliced = trendSlice(S.data, bounds.from, bounds.to);
+    if (!sliced.dates.length) return false;
+    S.view = { key: S.range, from: bounds.from, to: bounds.to };
+    S.dates = sliced.dates;
+    S.mods = trendMods(sliced);
+    S.rank = trendRank(S.mods);
+    recomputeBuckets();
+    S.state = S.mods.every(x => x.n === 0) ? 'empty' : 'ready';
+    if (!S.touchedSel && S.rank.length) S.sel = S.rank[0].idx;
+    return true;
   }
 
   function fillTip(idx) {
     const bk = S.buckets[idx];
-    if (!bk || !S.mods || !S.data) return;
-    tip.innerHTML = trendTipHtml(bk, S.mods, S.data.dates);
+    if (!bk || !S.mods || !S.dates) return;
+    tip.innerHTML = trendTipHtml(bk, S.sel, S.mods[S.sel].m, S.dates);
     tip.hidden = false;
   }
 
-  /* 定位：交给纯函数 trendPlaceTip（默认右侧、贴顶 14px、越界翻左并夹边）。 */
   function placeTip() {
     if (!S.geo || S.hi == null) { tip.hidden = true; return; }
     const pos = trendPlaceTip(S.geo, S.hi, tip.offsetWidth, tip.offsetHeight);
@@ -1108,96 +1327,134 @@ function bindTrendCard(root, request) {
     tip.style.top = pos.top + 'px';
   }
 
-  /* 重绘：只替换 .viz-canvas 的 innerHTML（.viz-tip 是常驻兄弟，不会像 innerHTML 重绘那样被冲掉）；
-     宽高随状态切换（加载空坐标系 / 空态基线 / 折线），重绘保留 hi 并重新定位 tooltip。 */
+  /* 重绘：只替换 .tr-canvas 的 innerHTML（.tr-tip 是常驻兄弟，不会被冲掉）；保留 hi 并重新定位 tooltip。 */
   function drawPlot() {
     const W = Math.round(plot.clientWidth);
     if (!W) return;
     S.width = W;
-    if (S.state === 'loading') { canvas.innerHTML = trendFrameSvg(W); return; }
-    if (S.state === 'error' || !S.mods || !S.data) return;
+    if (S.state === 'loading') { canvas.innerHTML = trendFrameSvg(W); S.geo = null; return; }
+    if (S.state === 'error' || !S.mods || !S.view) return;
+    const mod = S.mods[S.sel];
     const emptyAll = S.state === 'empty';
-    const res = trendDrawSvg(S.buckets, S.mods, {
-      W, H: W < 620 ? 176 : 220, hi: emptyAll ? null : S.hi,
-      summary: trendSummary(S.mods, emptyAll),
+    for (let i = 0; i < TREND_MOD_NAMES.length; i++) root.classList.remove(trendCatClass(i));
+    root.classList.add(trendCatClass(S.sel));
+    const res = trendDrawSvg(S.buckets, S.sel, {
+      W, H: W < 620 ? 184 : 206,
+      hi: emptyAll ? null : S.hi,
+      total: { c: mod.c, n: mod.n },
+      summary: trendSummary(mod, TREND_RANGE_NAME[S.view.key] + '（' + rangeLine() + '）'),
     });
     if (!res) return;
     canvas.innerHTML = res.svg;
-    S.geo = emptyAll ? null : res.geo;
-    if (!emptyAll && S.hi != null) { fillTip(S.hi); placeTip(); }
+    S.geo = res.geo;
+    paintEmpty();
+    if (emptyAll) {
+      S.geo = null; S.hi = null; S.pinned = false; tip.hidden = true;
+      return;
+    }
+    if (S.hi != null) { fillTip(S.hi); placeTip(); }
+  }
+
+  function renderList() {
+    listBox.innerHTML = (S.rank || []).map((m, i) => {
+      const rate = trendPct(m.c, m.n);
+      return '<button type="button" class="tr-item ' + trendCatClass(m.idx) + (m.idx === S.sel ? ' on' : '')
+        + (rate == null ? ' is-null' : '') + '" role="option" data-idx="' + m.idx
+        + '" aria-selected="' + (m.idx === S.sel ? 'true' : 'false') + '">'
+        + '<span class="rk">' + String(i + 1).padStart(2, '0') + '</span>'
+        + '<i class="tr-dot"></i><span class="nm">' + esc(m.m) + '</span>'
+        + '<span class="vl">' + (rate == null ? '—' : rate) + '</span></button>';
+    }).join('');
+  }
+
+  function renderTop() {
+    if (S.state === 'loading' || S.state === 'error' || !S.mods) { topBox.innerHTML = ''; return; }
+    const mod = S.mods[S.sel];
+    const rate = trendPct(mod.c, mod.n);
+    const r7 = trendRecent(mod, 7);
+    topBox.innerHTML =
+      '<div><div class="tr-kicker">当前查看 · ' + esc(rangeTitle()) + '</div>'
+      + '<div class="tr-title"><h3>' + esc(mod.m) + '</h3><span class="tr-big">'
+      + (rate == null ? '—' : esc(rate.replace('%', '')) + '<small>%</small>') + '</span></div></div>'
+      + '<div class="tr-meta"><span class="tr-chip">累计 <b>' + mod.c + ' / ' + mod.n + '</b> 题</span>'
+      + '<span class="tr-chip">近 7 天 <b>' + (r7 ? r7.pct : '—') + '</b></span></div>';
+  }
+
+  function renderFoot() {
+    if (!footBox) return;
+    if (S.state === 'loading' || S.state === 'error' || !S.mods) { footBox.textContent = ''; return; }
+    const mod = S.mods[S.sel];
+    footBox.textContent = mod.m + ' · 作答 ' + mod.n + ' 题';
+  }
+
+  function renderAll() {
+    if (S.state === 'error') {
+      root.classList.add('is-error');
+      root.classList.remove('is-loading');
+      listBox.innerHTML = ''; topBox.innerHTML = '';
+      if (footBox) footBox.textContent = '';
+      if (rangeText) rangeText.textContent = '';
+      if (tableBox) tableBox.innerHTML = '';
+      return;
+    }
+    root.classList.remove('is-error');
+    paintControls();
+    if (S.state === 'loading') {
+      root.classList.add('is-loading');
+      listBox.innerHTML = ''; topBox.innerHTML = '';
+      if (footBox) footBox.textContent = '';
+      if (rangeText) rangeText.textContent = '';
+      paintEmpty();
+      drawPlot();
+      return;
+    }
+    root.classList.remove('is-loading');
+    renderList();
+    renderTop();
+    renderFoot();
+    if (rangeText) rangeText.innerHTML = '<b>' + esc(TREND_RANGE_NAME[S.view.key]) + '</b> · ' + esc(rangeLine());
+    const emptyAll = S.state === 'empty';
+    if (tableBox) {
+      tableBox.innerHTML = emptyAll ? '' : trendTableHtml(
+        S.buckets, S.mods, S.dates,
+        TREND_RANGE_NAME[S.view.key] + '（' + rangeLine() + '），', granDays());
+    }
+    setPlotA11y(!emptyAll, S.buckets.length);
+    drawPlot();
   }
 
   function setLoadingUi(announce) {
-    S.state = 'loading'; S.data = null; S.mods = null; S.buckets = [];
+    S.state = 'loading'; S.data = null; S.view = null; S.mods = null; S.dates = []; S.buckets = []; S.rank = [];
     S.hi = null; S.src = ''; S.pinned = false; S.geo = null; S.lastSpoken = '';
     plot.classList.remove('is-error');
     plot.setAttribute('aria-busy', 'true');
     setPlotA11y(false);
     tip.hidden = true;
-    granBox.hidden = false;
-    paintGran();
-    legend.hidden = false;
-    legend.classList.add('is-pending');
-    legend.setAttribute('aria-hidden', 'true');
-    legend.innerHTML = '';
+    root.classList.remove('is-error');
     if (tableBox) tableBox.innerHTML = '';
-    if (emptyEl) {
-      emptyEl.hidden = false;
-      emptyEl.className = 'viz-empty is-loading';
-      emptyEl.textContent = '正在统计各模块正确率…';
-    }
-    drawPlot();
+    paintControls();
+    renderAll();
     if (announce) speak('正在重新加载正确率趋势。');
   }
 
   function showError() {
-    S.state = 'error'; S.hi = null; S.src = ''; S.pinned = false; S.geo = null; S.mods = null; S.buckets = [];
+    S.state = 'error'; S.hi = null; S.src = ''; S.pinned = false; S.geo = null; S.mods = null; S.buckets = []; S.rank = [];
     plot.classList.add('is-error');
     plot.setAttribute('aria-busy', 'false');
     setPlotA11y(false);
     tip.hidden = true;
     if (emptyEl) emptyEl.hidden = true;
-    canvas.innerHTML = '<p class="folio-chart-message" role="status">暂时无法加载正确率趋势。 '
-      + '<button type="button" class="viz-retry">重试</button></p>';
-    const btn = canvas.querySelector('.viz-retry');
+    renderAll();
+    canvas.innerHTML = '<p class="tr-msg" role="status">暂时无法加载正确率趋势。 '
+      + '<button type="button" class="tr-retry">重试</button></p>';
+    const btn = canvas.querySelector('.tr-retry');
     if (btn) btn.onclick = () => { focusAfterRetry = true; reload(); };
-    legend.hidden = true;                      // 错误态：分段与图例都藏起来，避免「有控件没数据」
-    legend.classList.remove('is-pending');
-    granBox.hidden = true;
     if (tableBox) tableBox.innerHTML = '';
     speak('暂时无法加载正确率趋势。', true);
   }
 
-  function renderData() {
-    const emptyAll = S.mods.every(x => x.n === 0);   // 整卡空态只看 Σn：全 0% 是正常有数据态
-    S.state = emptyAll ? 'empty' : 'ready';
-    S.buckets = trendBuckets(S.mods, S.data.dates, S.gran);   // 按「当时选中的档位」分桶（加载中点过分段也算）
-    plot.classList.remove('is-error');
-    plot.setAttribute('aria-busy', 'false');
-    granBox.hidden = false;
-    paintGran();
-    legend.hidden = false;
-    legend.classList.remove('is-pending');
-    legend.removeAttribute('aria-hidden');
-    legend.innerHTML = trendLegendHtml(S.mods);
-    if (emptyAll) {
-      if (emptyEl) { emptyEl.hidden = false; emptyEl.className = 'viz-empty'; emptyEl.textContent = '近 30 天还没有作答记录'; }
-      setPlotA11y(false);
-      if (tableBox) tableBox.innerHTML = '';
-    } else {
-      if (emptyEl) emptyEl.hidden = true;
-      setPlotA11y(true, S.buckets.length);
-      if (tableBox) tableBox.innerHTML = trendTableHtml(S.mods, S.data.dates);
-    }
-    drawPlot();
-    if (focusAfterRetry && !emptyAll && root.isConnected) {
-      try { plot.focus({ preventScroll: true }); } catch (e) { }   // 重试成功后焦点不回落到 body
-    }
-    focusAfterRetry = false;
-  }
-
   function onResult(res) {
-    if (!root.isConnected) return;             // 视图已被替换：DOM 丢弃即可（观察者靠 isConnected 自清）
+    if (!root.isConnected) return;             // 视图已被替换：DOM 丢弃即可
     const err = res && res.error;
     if (err) {
       // 401 / 代看失效：页面马上被 onExpired() / 清视角逻辑转走，不渲染错误、不播报
@@ -1208,8 +1465,14 @@ function bindTrendCard(root, request) {
     const data = res && res.data;
     if (!trendValid(data)) { showError(); return; }   // 坏数据一律当失败，不渲染脏图
     S.data = data;
-    S.mods = trendMods(data);
-    renderData();
+    if (!computeView()) { showError(); return; }
+    plot.classList.remove('is-error');
+    plot.setAttribute('aria-busy', 'false');
+    renderAll();
+    if (focusAfterRetry && !S.state.startsWith('empty') && root.isConnected) {
+      try { plot.focus({ preventScroll: true }); } catch (e) { }   // 重试成功后焦点不回落到 body
+    }
+    focusAfterRetry = false;
   }
 
   function reload() {
@@ -1217,24 +1480,103 @@ function bindTrendCard(root, request) {
     API(TREND_API).then(data => ({ data }), error => ({ error })).then(onResult, onResult);
   }
 
-  /* ---------- 粒度切换（零请求：用缓存的日粒度数据本地重分桶，同帧直切） ---------- */
+  /* ---------- 时间范围：全部 / 本月 / 自定义（本地切片，零请求） ---------- */
+  rangeBox.addEventListener('click', ev => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('.seg-btn') : null;
+    if (!btn || !rangeBox.contains(btn)) return;
+    const key = btn.dataset.range || 'all';
+    if (key !== 'all' && key !== 'month' && key !== 'custom') return;
+    if (key === S.range) return;
+    S.range = key;
+    trendSaveRange(key);
+    S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
+    tip.hidden = true;
+    if (key === 'custom' && S.data) {
+      // 首次用自定义：默认最近 14 天（不超出数据范围）
+      if (!S.from || !S.to || S.to < S.data.from || S.from > S.data.to) {
+        S.from = defaultFrom(); S.to = defaultTo();
+      }
+    }
+    if (S.data && computeView()) renderAll();
+    else { paintControls(); paintEmpty(); }
+    clearTimeout(granTimer);
+    granTimer = setTimeout(() => speak('统计范围：' + TREND_RANGE_NAME[S.range] + '，共 ' + S.dates.length + ' 天。', true), 200);
+  });
+
+  function applyCustomDates() {
+    if (!S.data) return;
+    const b = trendRangeBounds(S.data, 'custom', S.from, S.to);
+    S.from = b.from; S.to = b.to;
+    trendSaveDate(TREND_FROM_KEY, S.from); trendSaveDate(TREND_TO_KEY, S.to);
+    S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
+    tip.hidden = true;
+    if (computeView()) renderAll();
+  }
+  if (fromInput) fromInput.addEventListener('change', () => {
+    const v = fromInput.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || !S.data) { paintControls(); return; }
+    S.from = v;
+    if (S.to && S.from > S.to) S.to = S.from;
+    applyCustomDates();
+  });
+  if (toInput) toInput.addEventListener('change', () => {
+    const v = toInput.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || !S.data) { paintControls(); return; }
+    S.to = v;
+    if (S.from && S.to < S.from) S.from = S.to;
+    applyCustomDates();
+  });
+
+  /* ---------- 合并粒度：按日 / 3 天 / 7 天 / 自定义每 N 天（本地分桶，零请求） ---------- */
+  function applyGranChange() {
+    S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
+    tip.hidden = true;
+    if (S.mods && S.view) {
+      recomputeBuckets();
+      if (S.state === 'ready') setPlotA11y(true, S.buckets.length);
+      renderAll();
+    } else paintControls();
+    clearTimeout(granTimer);
+    granTimer = setTimeout(() => speak('时间粒度：每 ' + granDays() + ' 天合并，共 ' + S.buckets.length + ' 个时间点。', true), 200);
+  }
   granBox.addEventListener('click', ev => {
     const btn = ev.target && ev.target.closest ? ev.target.closest('.seg-btn') : null;
     if (!btn || !granBox.contains(btn)) return;
-    const g = +btn.dataset.gran;
-    if (g !== 1 && g !== 3 && g !== 7) return;
-    S.gran = g;
-    paintGran();                               // 按下态同步（先于重绘）
-    trendSaveGran(g);
+    const mode = btn.dataset.gran || '1';
+    if (mode !== '1' && mode !== '3' && mode !== '7' && mode !== 'custom') return;
+    if (mode === S.granMode) return;
+    S.granMode = mode;
+    trendSaveGranMode(mode);
+    applyGranChange();
+  });
+  if (granNInput) granNInput.addEventListener('change', () => {
+    const raw = parseInt(granNInput.value, 10);
+    if (!isFinite(raw)) { granNInput.value = String(S.granN); return; }
+    const n = Math.max(TREND_GRAN_MIN, Math.min(TREND_GRAN_MAX, raw));
+    S.granN = n;
+    trendSaveGranN(n);
+    granNInput.value = String(n);
+    if (S.granMode !== 'custom') return;
+    applyGranChange();
+  });
+
+  /* ---------- 排行点选 ---------- */
+  listBox.addEventListener('click', ev => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('.tr-item') : null;
+    if (!btn || !listBox.contains(btn)) return;
+    const idx = parseInt(btn.dataset.idx, 10);
+    if (!(idx >= 0 && idx < TREND_MOD_NAMES.length) || idx === S.sel) return;
+    S.sel = idx; S.touchedSel = true;
     S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
     tip.hidden = true;
-    if (!S.mods || !S.data) return;            // 加载中：数据到达后按当时档位绘制
-    S.buckets = trendBuckets(S.mods, S.data.dates, S.gran);
-    if (S.state === 'ready') setPlotA11y(true, S.buckets.length);
-    drawPlot();                                // 图例数值三档不变、不重写；#viz-trend-table 不重建
-    clearTimeout(granTimer);
-    granTimer = setTimeout(() => speak('时间粒度：' + TREND_GRAN_NAME[g] + '，共 ' + S.buckets.length + ' 个时间点。', true), 200);
+    if (S.mods && S.view) renderAll(); else paintControls();
   });
+
+  function collapse() {
+    S.hi = null; S.src = ''; S.pinned = false; S.lastSpoken = '';
+    tip.hidden = true;
+    if (S.state === 'ready') drawPlot();
+  }
 
   /* ---------- 读图：鼠标 / 触控 / 键盘 三套输入，共用 hi + src + pinned ---------- */
   function bucketAt(clientX) {
@@ -1252,14 +1594,14 @@ function bindTrendCard(root, request) {
     if (S.state !== 'ready' || !S.geo) return;
     if (idx == null || idx < 0 || idx >= S.buckets.length) return;
     S.hi = idx; S.src = src; S.pinned = !!pinned;
-    drawPlot();                                // 竖线 + 命中桶内所有系列点升 r=3.4
+    drawPlot();
     fillTip(idx);
     placeTip();
   }
 
   function announceBucket(force) {
-    if (S.hi == null || !S.mods || !S.data) return;
-    speak(trendLiveText(S.buckets[S.hi], S.mods, S.data.dates), force);
+    if (S.hi == null || !S.mods || !S.dates) return;
+    speak(trendLiveText(S.buckets[S.hi], S.sel, S.mods[S.sel].m, S.dates), force);
   }
 
   plot.addEventListener('pointerdown', ev => {
@@ -1284,7 +1626,7 @@ function bindTrendCard(root, request) {
       setHi(idx, 'mouse', false);              // 鼠标移动不播报（否则读屏会被刷屏）
       return;
     }
-    if (!drag || !S.pinned) return;            // 触控：按住横向拖动 scrub（360 屏桶距 ≈ 8px）
+    if (!drag || !S.pinned) return;            // 触控：按住横向拖动 scrub
     const idx = bucketAt(ev.clientX);
     if (idx != null && idx !== S.hi) setHi(idx, 'touch', true);
   });
@@ -1312,13 +1654,13 @@ function bindTrendCard(root, request) {
   };
   document.addEventListener('pointerdown', onDocDown, true);
 
-  /* 键盘：单 tab stop（#viz-plot），不设 30 个 tab stop；鼠标点出的焦点不自动激活（:focus-visible 判定）。 */
+  /* 键盘：单 tab stop（#viz-plot），不设 N 个 tab stop；鼠标点出的焦点不自动激活（:focus-visible 判定）。 */
   plot.addEventListener('focusin', () => {
     if (S.state !== 'ready' || S.pinned) return;
     let kb = false;
     try { kb = plot.matches(':focus-visible'); } catch (e) { kb = false; }
     if (!kb) return;
-    setHi(S.buckets.length - 1, 'key', false); // 键盘进入默认读末桶（今天）
+    setHi(S.buckets.length - 1, 'key', false); // 键盘进入默认读最新一桶
     announceBucket();
   });
 
@@ -1348,8 +1690,8 @@ function bindTrendCard(root, request) {
   function onWidthMaybeChanged() {
     if (!root.isConnected) return;
     const W = Math.round(plot.clientWidth);
-    if (!W || W === S.width) return;           // 只认 >0.5px 取整后不同的宽度变化
-    drawPlot();                                // drawPlot 内部会 fillTip + placeTip，aria-label 随档位/桶数重算
+    if (!W || W === S.width) return;
+    drawPlot();
     if (S.state === 'ready') setPlotA11y(true, S.buckets.length);
   }
   if (typeof ResizeObserver === 'function') {
@@ -1366,7 +1708,7 @@ function bindTrendCard(root, request) {
     window.addEventListener('resize', onWinResize);   // 仅在 ResizeObserver 不可用时的兜底
   }
 
-  paintGran();                                 // 首次渲染就用记住的档位（避免先按 1 天再跳）
+  paintControls();
   setLoadingUi(false);
   request.then(onResult, onResult);
 }
@@ -1899,24 +2241,52 @@ async function viewDashboard() {
             <a href="#/favorites"><span>收藏 ${uiIcon('arrow')}</span><strong>${s.fav.toLocaleString()}</strong></a>
           </div>
         </section>
-        <section class="folio-widget folio-trend" id="folio-trend" aria-labelledby="folio-trend-title">
-          <div class="folio-panel-head">
-            <h2 id="folio-trend-title">各模块正确率趋势</h2>
-            <div class="viz-tools">
-              <span class="viz-range">近 30 天 · 单位：%</span>
-              <div class="seg seg-sm" role="group" aria-label="趋势时间粒度" id="viz-gran">
-                <button type="button" class="seg-btn on" aria-pressed="true" data-gran="1">1 天</button>
+        <section class="folio-widget folio-trend tr-card" id="folio-trend" aria-labelledby="folio-trend-title">
+          <div class="tr-head">
+            <div class="tr-head-l">
+              <h2 id="folio-trend-title">各模块正确率趋势</h2>
+              <p class="tr-sub">首答口径 · 点击左侧模块切换查看</p>
+            </div>
+            <div class="tr-tools">
+              <div class="seg seg-sm" role="group" aria-label="统计时间范围" id="viz-range">
+                <button type="button" class="seg-btn on" aria-pressed="true" data-range="all">全部</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-range="month">本月</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-range="custom">自定义</button>
+              </div>
+              <div class="seg seg-sm" role="group" aria-label="时间合并粒度" id="viz-gran">
+                <button type="button" class="seg-btn on" aria-pressed="true" data-gran="1">按日</button>
                 <button type="button" class="seg-btn" aria-pressed="false" data-gran="3">3 天</button>
-                <button type="button" class="seg-btn" aria-pressed="false" data-gran="7">一周</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-gran="7">7 天</button>
+                <button type="button" class="seg-btn" aria-pressed="false" data-gran="custom">自定义</button>
               </div>
             </div>
           </div>
-          <div class="viz-plot" id="viz-plot" aria-busy="true">
-            <div class="viz-canvas"></div>
-            <p class="viz-empty is-loading">正在统计各模块正确率…</p>
-            <div class="viz-tip" aria-hidden="true" hidden></div>
+          <div class="tr-options">
+            <div class="tr-opt" id="viz-range-custom" hidden>
+              <label>从 <input type="date" id="viz-from" aria-label="自定义起始日期"></label>
+              <label>到 <input type="date" id="viz-to" aria-label="自定义结束日期"></label>
+            </div>
+            <div class="tr-opt" id="viz-gran-custom" hidden>
+              <label>每 <input type="number" id="viz-gran-n" min="2" max="31" step="1" inputmode="numeric" aria-label="每几天合并为一期"> 天合并</label>
+              <span class="tr-opt-hint">2–31 天</span>
+            </div>
+            <span class="tr-range" id="viz-range-text"></span>
           </div>
-          <ul class="viz-legend is-pending" aria-label="图例（近 30 天整体正确率）" aria-hidden="true"></ul>
+          <div class="tr-body">
+            <div class="tr-list" id="viz-list" role="listbox" aria-label="模块正确率排行"></div>
+            <div class="tr-detail">
+              <div class="tr-top" id="viz-top"></div>
+              <div class="tr-chart" id="viz-plot" aria-busy="true">
+                <div class="tr-canvas"></div>
+                <p class="tr-empty is-loading">正在统计各模块正确率…</p>
+                <div class="tr-tip" aria-hidden="true" hidden></div>
+              </div>
+            </div>
+          </div>
+          <div class="tr-foot">
+            <span class="k"><i class="dash"></i>虚线为所选时间范围平均正确率 · 圆点为当期正确率，圆点越大当期题量越多</span>
+            <span class="k" id="viz-foot"></span>
+          </div>
           <p class="sr-only" id="viz-trend-live" role="status" aria-live="polite"></p>
           <div class="sr-only" id="viz-trend-table"></div>
         </section>
@@ -1950,6 +2320,20 @@ function viewReviewSetup() {
   app.innerHTML = `<div class="folio workspace study-work">
     ${workspaceHead('开始复习', '按每日复习目标持续处理到期题，达标后仍可继续。', '#/', '总览')}
     <section class="card review-start-card">
+      <h2>复习范围</h2>
+      <p class="sub">可按模块与大类缩小复习范围；选择「全部」时复习所有到期题。范围同时作用于下面的到期复习与错题复习。</p>
+      <div class="filters">
+        <div class="fld">模块<div class="study-picker" id="review-module-picker">
+          <button class="study-picker-trigger" type="button" aria-expanded="false">全部 <span>▾</span></button>
+          <div class="study-picker-menu" role="listbox"><button type="button" class="study-picker-option selected" data-value="">全部</button>${BOOT.modules.map(m=>`<button type="button" class="study-picker-option" data-value="${esc(m.module)}">${esc(m.module)} (${m.n})</button>`).join('')}</div>
+        </div></div>
+        <div class="fld">大类<div class="study-picker" id="review-category-picker">
+          <button class="study-picker-trigger" type="button" aria-expanded="false">全部大类 <span>▾</span></button>
+          <div class="study-picker-menu" role="listbox"></div>
+        </div></div>
+      </div>
+    </section>
+    <section class="card review-start-card">
       <h2>复习方式</h2>
       <p class="sub">完整复习会持续加载今天到期的题，直到全部处理完。按时长复习会在时间结束时停止；按今日目标复习会处理每日目标尚未完成的题量。两种方式结束时，未处理的到期题仍保留在复习计划中。</p>
       <div class="review-start-actions">
@@ -1963,8 +2347,47 @@ function viewReviewSetup() {
       <p class="sub" id="review-plan-note">每日复习目标与四档间隔可在设置页调整。</p>
       <p class="sub">「按今日目标」仅处理每日目标尚未完成的数量；如今日已达标，请选完整复习继续处理。</p>
     </section>
+    <section class="card review-start-card">
+      <h2>错题复习</h2>
+      <p class="sub">把<strong>所有做错过的题</strong>（含已掌握的题）当作复习池重新过一遍，一次 15 题，做完即止。结果同样记入今日复习与复习间隔：做对拉长间隔，做错缩短间隔，「没做」按「忘记」记一次。</p>
+      <div class="review-start-actions">
+        <button class="btn" id="review-wrong-start">错题复习（15 题一组）${uiIcon('arrow')}</button>
+      </div>
+      <p class="sub" id="review-wrong-note">可先在上方选择模块与大类，再开始。</p>
+    </section>
   </div>`;
-  const begin = options => startSession(Object.assign({ mode: 'review', size: 500 }, options || {}));
+  /* 复习范围：模块 / 大类（与练习设置页同一套 study-picker 范式） */
+  let selectedModule = '', selectedCategory = '';
+  const catsFor = module => BOOT.categories.filter(x => !module || x.module === module);
+  const renderCategoryPicker = () => {
+    const picker = document.getElementById('review-category-picker');
+    const menu = picker.querySelector('.study-picker-menu');
+    const options = catsFor(selectedModule);
+    menu.innerHTML = '<button type="button" class="study-picker-option ' + (!selectedCategory ? 'selected' : '') + '" data-value="">全部大类</button>' + options.map(x => `<button type="button" class="study-picker-option ${x.category === selectedCategory ? 'selected' : ''}" data-value="${esc(x.category)}">${esc(x.category)} (${x.n})</button>`).join('');
+    picker.querySelector('.study-picker-trigger').innerHTML = `${esc(selectedCategory || '全部大类')} <span>▾</span>`;
+    menu.querySelectorAll('.study-picker-option').forEach(b => b.onclick = () => { selectedCategory = b.dataset.value; renderCategoryPicker(); picker.classList.remove('open'); picker.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false'); refreshPlan(); });
+  };
+  const modulePicker = document.getElementById('review-module-picker');
+  modulePicker.querySelectorAll('.study-picker-option').forEach(b => b.onclick = () => {
+    selectedModule = b.dataset.value; selectedCategory = '';
+    modulePicker.querySelector('.study-picker-trigger').innerHTML = `${esc(selectedModule || '全部')} <span>▾</span>`;
+    modulePicker.classList.remove('open'); modulePicker.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false');
+    renderCategoryPicker(); refreshPlan();
+  });
+  renderCategoryPicker();
+  document.querySelectorAll('.study-picker').forEach(picker => {
+    const trigger = picker.querySelector('.study-picker-trigger');
+    trigger.onclick = () => { const open = !picker.classList.contains('open'); document.querySelectorAll('.study-picker.open').forEach(x => { x.classList.remove('open'); x.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false'); }); picker.classList.toggle('open', open); trigger.setAttribute('aria-expanded', String(open)); };
+  });
+  document.querySelectorAll('.study-picker-trigger').forEach(btn => btn.onkeydown = e => { if (e.key === 'Escape') { const p = btn.closest('.study-picker'); p.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); btn.focus(); } });
+  if (!window.__kgPickerOutside) {
+    window.__kgPickerOutside = true;
+    document.addEventListener('click', e => {
+      if (e.target.closest('.study-picker')) return;
+      document.querySelectorAll('.study-picker.open').forEach(x => { x.classList.remove('open'); x.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false'); });
+    });
+  }
+  const begin = options => startSession(Object.assign({ mode: 'review', size: 500, module: selectedModule, category: selectedCategory }, options || {}));
   document.getElementById('review-full-start').onclick = () => begin();
   document.getElementById('review-timed-start').onclick = () => begin({ reviewMinutes: +document.getElementById('review-duration').value || 60 });
   document.getElementById('review-target-start').onclick = async () => {
@@ -1979,13 +2402,51 @@ function viewReviewSetup() {
       begin({ reviewTarget: target });
     } catch (error) { toast('读取每日复习目标失败：' + (error.message || error)); }
   };
-  API('/api/review/plan').then(plan => {
-    const note = document.getElementById('review-plan-note');
-    if (!note) return;
-    const settings = plan.review_settings || REVIEW_PREFS;
-    REVIEW_PREFS = settings;
-    note.textContent = `今日待复习 ${Number(plan.today || 0).toLocaleString()} 题 · 今日目标 ${Number(plan.completed_today || 0).toLocaleString()} / ${Number(settings.daily_limit).toLocaleString()} 题（达标后仍可继续）`;
-  }).catch(() => {});
+  // 错题复习：所有做错过的题（含已掌握）当复习池，15 题一组，做完即止。
+  //   组 mode 由 startSession/ensureGid 落 'review'，因此今日复习完成数、复习进度、学习时长一律按复习统计。
+  document.getElementById('review-wrong-start').onclick = async () => {
+    const btn = document.getElementById('review-wrong-start');
+    if (btn.dataset.busy) return;
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    try {
+      await startSession({
+        mode: 'wrongreview',
+        size: 15,
+        module: selectedModule,
+        category: selectedCategory,
+        title: '错题复习',
+      });
+    } finally {
+      btn.dataset.busy = '';
+      btn.disabled = false;
+    }
+  };
+  // 读复习计划：带上当前范围，今日待复习与错题池都按范围统计。范围一变就重读。
+  const refreshPlan = () => {
+    const qs = new URLSearchParams();
+    if (selectedModule) qs.set('module', selectedModule);
+    if (selectedCategory) qs.set('category', selectedCategory);
+    const suffix = qs.toString() ? '?' + qs : '';
+    API('/api/review/plan' + suffix).then(plan => {
+      reviewPrefsFromPlan(plan);
+      const note = document.getElementById('review-plan-note');
+      if (note) note.textContent = `今日待复习 ${Number(plan.today || 0).toLocaleString()} 题 · 今日目标 ${Number(plan.completed_today || 0).toLocaleString()} / ${Number((plan.review_settings || REVIEW_PREFS).daily_limit).toLocaleString()} 题（达标后仍可继续）`;
+      const wrongNote = document.getElementById('review-wrong-note');
+      if (wrongNote) {
+        const scopeName = selectedCategory || selectedModule || '全部';
+        const pool = Number(plan.wrong_pool || 0);
+        wrongNote.textContent = `当前范围：${scopeName} · 错题池 ${pool.toLocaleString()} 题${pool ? '（每组抽 15 题）' : '，该范围内暂无做错过的题'}`;
+      }
+    }).catch(() => {});
+  };
+  refreshPlan();
+}
+/* 复习设置从 /api/review/plan 回填（错题池数量同时回填） */
+function reviewPrefsFromPlan(plan) {
+  const settings = plan.review_settings || REVIEW_PREFS;
+  REVIEW_PREFS = settings;
+  return settings;
 }
 
 /* ---------- study setup ---------- */
@@ -2133,7 +2594,9 @@ function ensureGid(S) {
   S.gidPending = (async () => {
     try {
       const r = await POST('/api/practice/start', {
-        mode: S.mode === 'exam' ? 'exam' : S.mode,
+        // 错题复习也是一次「复习作答」：组 mode 统一记 review，
+        // 这样今日复习完成数 / 复习进度 / 学习时长（review_ms）/ 正确率 / 孤儿清理全部自动命中，不用改统计口径。
+        mode: S.mode === 'wrongreview' ? 'review' : (S.mode === 'exam' ? 'exam' : S.mode),
         answer_mode: isDeferred(S) ? 'deferred' : 'instant',
         title: (S.cfg && S.cfg.title) || PRACTICE_TITLE[S.mode] || MODE_LABEL[S.mode] || '练习',
         scope: practiceScope(S.cfg),
@@ -2168,6 +2631,8 @@ const TODAY_REDO = {
   review: ['today_review', '↻ 再复习今天做过的题'],
   wrong: ['today_wrong', '↻ 再练今天答错的题'],
   wrongredo: ['today_wrong', '↻ 再练今天答错的题'],
+  // 错题复习（15 题一组）没抽到题时，给个「今天答错的题」的下手处
+  wrongreview: ['today_wrong', '↻ 再练今天答错的题'],
 };
 async function startSession(cfg) {
   // 全站唯一的答题入口：代看时在这里一刀切住，错题本「只练错题」、收藏「只练收藏」、
@@ -2215,6 +2680,7 @@ async function startSession(cfg) {
       review: ['没有到期需要复习的题目', '今天到期的题都已经处理完了，明天再来的题会按记忆曲线排好。可以先练新题。'],
       wrong: ['错题本里没有待重练的题', '答错或自评「忘记/困难」的题会回到待重练；也可以把今天答错的再练一遍。'],
       wrongredo: ['错题本里没有待重练的题', '答错或自评「忘记/困难」的题会回到待重练；都掌握了的题不再重复。'],
+      wrongreview: ['这个范围里还没有做错过的题', '做错、跳过或自评「忘记/困难」的题都会进入错题复习；换个模块或先练新题吧。'],
       fav: ['还没有收藏任何题目', '练习时在答案页点「⭐ 收藏」即可加入。'],
       material: ['这组材料没有更多题目了', '回到材料组题页选别的材料。'],
       exam: ['这份卷子暂时没有可用的题', '换一份试卷，或改做「混合模拟」。'],
@@ -2251,7 +2717,9 @@ async function startSession(cfg) {
     marked: new Set(), limitOn: !!cfg.limitOn, limits: cfg.limits || loadLimits(),
     ids: cfg.ids || null, cAcc: 0, cRun: Date.now(), qAcc: 0, qRun: Date.now(), qTimes: {}, qQid: null, times: [], timeoutN: 0,
     // 模拟考试只有「先答后对」：不读设置里的答题模式，交卷才判分
-    answerMode: (cfg.mode === 'exam') ? 'deferred' : (cfg.answerMode || getAnswerMode()),
+    // 错题复习同理恒为「边答边判」：它要的是当场看答案 + 自评掌握程度，不能攒到最后一起判
+    answerMode: (cfg.mode === 'exam') ? 'deferred'
+      : (cfg.mode === 'wrongreview' ? 'instant' : (cfg.answerMode || getAnswerMode())),
     answers: {}, spent: {}, fulls: {}, submitted: false,
     rev: {},
     gid: cfg.gid || '',
@@ -3692,11 +4160,21 @@ function renderRevAct(act, c) {
         </div>
         <div class="grade" id="grade-bar">${revRateBtns(c)}</div>
         <p class="sub rev-rate-tip">不想看选项就点上面的档位直接评，评完自动进入下一题；键盘 1 / 2 / 3 / 4 现在用来选 A / B / C / D。想先核对答案，点下面这行或直接按 0。</p>
-        <div class="row" style="margin-top:10px"><button class="btn ghost sm" id="btn-reveal" type="button">🙈 直接看答案与解析（按 0）</button></div>
+        <div class="row" style="margin-top:10px"><button class="btn ghost sm" id="btn-reveal" type="button">🙈 直接看答案与解析（按 0）</button><button class="btn ghost sm" id="btn-skip" type="button">⏭ 这题没做（按「忘记」记入复习）</button></div>
       </div>${noteBox(c)}`;
     act.querySelectorAll('.grade button').forEach(b => b.onclick = () => doGrade(+b.dataset.g));
     const rv = document.getElementById('btn-reveal');
     if (rv) rv.onclick = doReveal;
+    const sk = document.getElementById('btn-skip');
+    // 跳过 = 没做：按「忘记」照常写一次复习记录与间隔，不是「移除这题」。
+    // 与上面的「直接看答案」本质不同：看答案是自评（不产生作答流水），跳过要留成绩。
+    if (sk) sk.onclick = async () => {
+      if (sk.dataset.busy) return;
+      sk.dataset.busy = '1';
+      sk.disabled = true;
+      await doGrade(1, { quiet: true });
+      toast('已跳过 · 按「忘记」记入复习计划');
+    };
     bindNoteBox(act, c);
     return;
   }
@@ -4545,6 +5023,12 @@ function nextCard() {
   S._grading = false;      // 换题即解锁：下一题必须能正常自评
   S.idx++;
   if (S.idx >= S.queue.length) {
+    // 错题复习：固定 15 题一组，做完即止 —— 不续题、不重建组，直接收尾。
+    // （必须在下面两个分支之前旁路，否则通用分支会 moreCards() 继续抽题）
+    if (S.mode === 'wrongreview') {
+      endPractice(S).then(() => { if (state.session === S) finishSession(); });
+      return;
+    }
     // 完整复习与限时复习都以每日额度为池，逐批续题。
     if (S.mode === 'review') {
       endPractice(S).then(() => {
@@ -4777,16 +5261,19 @@ function toggleClockPause() {
 
    一天的时间被切成三段（互斥、加起来等于总时长）：
    · review   复习到期里回忆自评的那段时间（不含展开解析之后）
-   · analysis 答案/解析已展开、交卷报告、真题详情与浏览
-   · answer   其余在答题纸上的时间 = 做题
-   「时间花在哪」这件事只看这三段：复盘时能直接看出是刷题不够还是解析看太久。 */
-const ST_ROUTES = new Set(['#/study', '#/review', '#/wrongbook', '#/favorites', '#/materials',
-  '#/detail', '#/exam', '#/browse', '#/kadian', '#/doubts']);
-const ST_READ_ONLY_ROUTES = new Set(['#/detail', '#/browse', '#/kadian', '#/doubts']);
+   · analysis 看解析：揭晓/展开解析之后的答题页，练习与模考报告，逐题解析页
+              （练习报告的「全部/错题解析」、今日回溯的看解析、模考记录报告），
+              以及真题浏览/详情/考点/疑点/错题本/收藏/材料等所有回看题目与解析的页面
+   · answer   其余在答题纸上、还没揭晓答案的时间 = 做题
+   「时间花在哪」这件事只看这三段：复盘时能直接看出是刷题不够还是解析看太久。
+   判断以「当前屏幕实际渲染的界面」为准：练习、报告、逐题解析都是就地渲染、不改 hash 的，
+   只按 hash 或残留的 state.session 判断会漏记（今日回溯打开解析）或把解析错记成做题。 */
+const ST_ANALYSIS_ROUTES = new Set(['#/detail', '#/browse', '#/kadian', '#/doubts',
+  '#/today', '#/wrongbook', '#/favorites', '#/materials', '#/exam']);
 const ST = {
   acc: { answer: 0, analysis: 0, review: 0 },
   sent: { answer: 0, analysis: 0, review: 0 },
-  last: 0, timer: null, sending: false, p: null, pack: null,
+  last: 0, timer: null, sending: false, p: null, pack: null, syncSeq: 0,
 };
 /* 答题页是否就在屏幕上：练习是就地渲染的，进入练习大多不改 hash
    （总览「继续上次刷题」、今日回溯「重做本组」都不改），所以不能只看 hash。
@@ -4795,25 +5282,23 @@ function stOnPracticePage() {
   const S = state.session;
   return !!(S && !S.submitted && document.getElementById('qtimer'));
 }
-/* 交卷报告是否在屏幕上：读报告同样是学习（三段里的「看解析」）。
-   练习是就地渲染的，从今日回溯「重做本组」进来的报告 hash 是 #/today，只按 hash 判断会漏计。 */
-function stOnReportPage() { return !!document.getElementById('session-done'); }
+/* 报告页 / 逐题解析页是否在屏幕上：这两套界面（含今日回溯、模考记录里打开的）
+   都在根节点挂了 data-kg-view="analysis"；老版本完成页 #session-done 同样算在读解析。
+   不再按 hash 猜：这些界面大多是就地渲染的，hash 可能还停在 #/、#/today 或 #/study。 */
+function stOnAnalysisView() {
+  return !!(document.getElementById('session-done')
+    || document.querySelector('#app-body [data-kg-view="analysis"]'));
+}
 function stCurrentKind() {
   const S = state.session;
-  const h = (location.hash || '#/').split('?')[0];
   if (stOnPracticePage()) {                                 // 在答题纸上：看题就是做题，展开解析算看解析
     if (isRev(S) && S.phase !== 'answer') return 'review';
     return S.phase === 'answer' ? 'analysis' : 'answer';
   }
-  if (stOnReportPage()) return 'analysis';                  // 交卷报告：在读解析
-  if (ST_READ_ONLY_ROUTES.has(h)) return 'analysis';        // 看题/看解析的页面
-  if (h === '#/exam') return 'analysis';                     // 模考配置页：在读说明，不算做题
-  if (S) {
-    if (S.submitted) return 'analysis';                     // 交卷报告：在读解析
-    if (isRev(S) && S.phase !== 'answer') return 'review';
-    return S.phase === 'answer' ? 'analysis' : 'answer';
-  }
-  return h === '#/review' ? 'review' : 'answer';
+  if (stOnAnalysisView()) return 'analysis';                // 报告 / 逐题解析：一律算看解析
+  const h = (location.hash || '#/').split('?')[0];
+  if (ST_ANALYSIS_ROUTES.has(h)) return 'analysis';         // 回看题目与解析的页面
+  return 'answer';
 }
 function stPending() {
   return Math.max(0, Math.round((ST.acc.answer - ST.sent.answer)
@@ -4822,13 +5307,10 @@ function stPending() {
 function stShouldRun() {
   if (VIEWAS) return false;                                  // 看别人的数据不算我的学习时长
   if (document.hidden) return false;
-  const S = state.session;
-  // 答题页在屏幕上就以计时胶囊为准：胶囊被手动暂停才停表
-  if (stOnPracticePage()) return !isClockPaused(S);
-  if (stOnReportPage()) return true;
+  if (stOnPracticePage()) return !isClockPaused(state.session);   // 胶囊被手动暂停才停表
+  if (stOnAnalysisView()) return true;                       // 报告 / 解析页：不管 hash 停在哪都记
   const h = (location.hash || '#/').split('?')[0];
-  if (!ST_ROUTES.has(h)) return false;                       // 总览 / 统计 / 设置不算学习
-  return true;
+  return ST_ANALYSIS_ROUTES.has(h);                          // 只认实际在看题/解析的页面，配置页不计
 }
 function stStep() {
   const t = Date.now(); const d = t - ST.last; ST.last = t;
@@ -4840,14 +5322,18 @@ function stStep() {
 /* 常驻 1 秒心跳：该计时就累加，不该计时只把时间基准推后（不补算），
    这样在答题页 / 解析页 / 报告页之间来回切换都不会漏计或重复计。 */
 function stTick() {
-  if (!stShouldRun()) { ST.last = Date.now(); return; }
+  if (!stShouldRun()) { ST.last = Date.now(); stFloatRender(); return; }
   stStep();
   if (stPending() >= 10000) stFlush(false);
+  stFloatRender();
 }
 function stBoot() {
   if (ST.timer) return;
   ST.last = Date.now();
   ST.timer = setInterval(stTick, 1000);
+  stFloatBoot();
+  stFloatRender();
+  stPrime();
 }
 /* 手机浏览器省电时会把 setInterval 节流到 30–60 秒一次，只靠心跳记账会漏一大截。
    用户每按一次键 / 点一下屏幕都顺手结一次账，交互越密集误差越小。 */
@@ -4895,12 +5381,26 @@ function stFlush(keepalive, force) {
       ST.pack = null;                       // 已确认落库，下一轮重新算增量
     }
     if (j && typeof j.today_ms === 'number') {
+      ST.syncSeq = (ST.syncSeq || 0) + 1;   // 记下这是最新一次服务端口径，晚到的旧响应不能覆盖
       ST.todayMs = j.today_ms; ST.totalMs = j.total_ms || 0;
       ST.todayParts = j.today_parts || null;
+      stFloatRender();
     }
   }).catch(() => { /* 网络失败 / 超时：pack 留着，下次用同一个 rid 重发 */ })
     .then(() => { if (timer) clearTimeout(timer); ST.sending = false; ST.p = null; });
   return ST.p;
+}
+/* 进页面先取一次服务端今日时长：悬浮窗一打开就是准数，不用等第一次上报 */
+function stPrime() {
+  if (!ME || !tok() || VIEWAS || isTeacher()) return;
+  const seq = ST.syncSeq || 0;
+  POST('/api/study-time', { ms: 0 }).then(j => {
+    if (!j || typeof j.today_ms !== 'number') return;
+    if (j.ok && (ST.syncSeq || 0) !== seq) return;   // 期间已有更新的上报回执，丢弃这份旧数
+    ST.todayMs = j.today_ms; ST.totalMs = j.total_ms || 0;
+    ST.todayParts = j.today_parts || null;
+    stFloatRender();
+  }).catch(() => { });
 }
 /* 把手上未上报的时长送出去并等它落库（总览 / 统计页取数前调用，保证卡片数字当场就是准的） */
 async function stSettle() {
@@ -4908,6 +5408,132 @@ async function stSettle() {
     try { await stFlush(false, true); } catch (e) { }
     if (!ST.sending) break;
   }
+}
+/* ---------- 学习时长悬浮窗：全透明两行小条（已学总时长 + 当前任务） ----------
+   · 上行「已学 83min」：今日学习总时长，没有圆点、只到分钟（向下取整）；数值 = 服务端已确认的
+     today_ms + 本机还没上报的增量，每秒刷新，满一分钟才跳变；
+   · 下行：当前正在计的那一段（做题 / 复习 / 看解析）的时长，前面圆点按任务换色：
+     做题橙、复习蓝、看解析绿；不在计时（暂停 / 后台 / 非学习页）时圆点变灰；
+   · 整条全透明（无底色、无边框，只在文字下做毛玻璃 + 纸色光晕），按住可拖到任意位置，
+     位置记在 localStorage；默认贴视口右侧偏上（避开拇指、底部导航与按钮），方向键可微调；
+   · 在「设置 → 外观」可关闭（kg_float_on），代看别人数据时自动隐藏。 */
+const FLOAT_ON_KEY = 'kg_float_on';
+const FLOAT_POS_KEY = 'kg_study_float_pos';
+let STF = null;
+function isFloatOn() {
+  try { return localStorage.getItem(FLOAT_ON_KEY) !== '0'; } catch (e) { return true; }
+}
+function setFloatOn(on) {
+  try { localStorage.setItem(FLOAT_ON_KEY, on ? '1' : '0'); } catch (e) { }
+  document.getElementById('st-float')?.setAttribute('aria-checked', String(on));
+  if (STF) stFloatRender();
+  if (typeof cloudSchedule === 'function') cloudSchedule();
+}
+function stFmtMin(ms) { return Math.max(0, Math.floor((ms || 0) / 60000)) + 'min'; }
+function stLive() {
+  const pend = {}, parts = {}, base = ST.todayParts || {};
+  let totalPend = 0;
+  Object.keys(ST.acc).forEach(k => {
+    const d = Math.max(0, Math.round((ST.acc[k] || 0) - (ST.sent[k] || 0)));
+    pend[k] = d; totalPend += d;
+    parts[k] = Math.max(0, +base[k] || 0) + d;
+  });
+  return { today: Math.max(0, +(ST.todayMs || 0)) + totalPend, parts };
+}
+function stFloatClamp(x, y) {
+  const r = STF.root.getBoundingClientRect(), pad = 6;
+  const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+  return { x: Math.min(Math.max(pad, x), Math.max(pad, vw - r.width - pad)),
+           y: Math.min(Math.max(pad, y), Math.max(pad, vh - r.height - pad)) };
+}
+function stFloatPlace(x, y, save) {
+  const p = stFloatClamp(x, y);
+  STF.root.style.left = p.x + 'px';
+  STF.root.style.top = p.y + 'px';
+  STF.root.style.right = 'auto';
+  if (save) { try { localStorage.setItem(FLOAT_POS_KEY, JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) })); } catch (e) { } }
+}
+function stFloatRestorePos() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FLOAT_POS_KEY) || 'null');
+    if (saved && isFinite(saved.x) && isFinite(saved.y)) {
+      requestAnimationFrame(() => { if (STF) stFloatPlace(+saved.x, +saved.y, false); });
+    }
+  } catch (e) { }
+}
+function stFloatBindDrag(root) {
+  let drag = null;
+  root.addEventListener('pointerdown', e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const r = root.getBoundingClientRect();
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false };
+    try { root.setPointerCapture(e.pointerId); } catch (err) { }
+  });
+  root.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;      // 轻触不抖位，起步 4px 才算拖动
+    if (!drag.moved) { drag.moved = true; root.classList.add('dragging'); }
+    stFloatPlace(drag.ox + dx, drag.oy + dy, false);
+  });
+  const end = e => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    if (drag.moved) {
+      const r = root.getBoundingClientRect();
+      stFloatPlace(r.left, r.top, true);
+      root.classList.remove('dragging');
+    }
+    drag = null;
+  };
+  root.addEventListener('pointerup', end);
+  root.addEventListener('pointercancel', end);
+  root.addEventListener('keydown', e => {
+    const d = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const r = root.getBoundingClientRect();
+    stFloatPlace(r.left + d[0], r.top + d[1], true);
+  });
+  window.addEventListener('resize', () => {
+    if (!STF || !STF.root.style.left) return;
+    const r = STF.root.getBoundingClientRect();
+    stFloatPlace(r.left, r.top, false);
+  });
+}
+function stFloatBoot() {
+  if (STF || !document.body) return;
+  const root = document.createElement('aside');
+  root.id = 'kg-study-float';
+  root.className = 'kg-time-card';
+  root.tabIndex = 0;
+  root.setAttribute('role', 'status');
+  root.innerHTML = `<div class="v10-rows"><div class="v10-row v10-total"><span class="v10-lbl">已学</span><span class="v10-num" data-k="total">0min</span></div><div class="v10-row v10-task"><i class="v10-dot answer" aria-hidden="true"></i><span class="v10-num" data-k="task">0min</span></div></div>`;
+  document.body.appendChild(root);
+  STF = {
+    root,
+    total: root.querySelector('[data-k="total"]'),
+    task: root.querySelector('[data-k="task"]'),
+    dot: root.querySelector('.v10-dot'),
+  };
+  stFloatRestorePos();
+  stFloatBindDrag(root);
+}
+function stFloatRender() {
+  if (!STF) return;
+  if (VIEWAS || !ME || isTeacher() || !isFloatOn()) { STF.root.hidden = true; return; }
+  STF.root.hidden = false;
+  const live = stLive();
+  const k = stCurrentKind();                        // answer 做题 / review 复习 / analysis 看解析
+  const on = !document.hidden && stShouldRun();
+  STF.total.textContent = stFmtMin(live.today);
+  STF.task.textContent = stFmtMin(live.parts[k]);
+  STF.dot.className = 'v10-dot ' + k;
+  STF.root.classList.toggle('on', on);
+  const taskTxt = k === 'analysis' ? '看解析' : k === 'review' ? '复习' : '做题';
+  const stateTxt = on ? '正在计时' : (document.hidden ? '已切到后台' : '未在计时');
+  const tip = `已学 ${stFmtMin(live.today)} · 当前${taskTxt} ${stFmtMin(live.parts[k])} · ${stateTxt}（按住拖动，方向键微调）`;
+  STF.root.title = tip;
+  STF.root.setAttribute('aria-label', tip);
 }
 /* 时长展示：卡片里用带小号单位的形式，避免「1 小时 23 分」把大数字撑换行 */
 function durHtml(ms) {
@@ -5066,7 +5692,7 @@ function renderReport(sessionOverride, archiveCtx) {
   const backHref = archiveCtx ? (archiveCtx.backHref || '#/today?from=learn') : (isExam ? '#/exam' : practiceHref);
   const backLabel = archiveCtx ? (archiveCtx.backLabel || '返回学习记录') : (isExam ? '返回模考' : '返回练习');
   app.innerHTML = `
-  <div class="report">
+  <div class="report" data-kg-view="analysis" id="rp-report">
     <div class="rp-top">
       <a class="btn sm ghost" href="${backHref}">← ${backLabel}</a>
       <h1 style="margin:0">${isExam ? '模考报告' : '练习报告'}</h1><span></span>
@@ -5176,7 +5802,7 @@ function analysisPage(rows, filter, pos, ctx) {
   const canExpand = list.length > 12;
   const dotsOpen = canExpand && !!state.raDotsOpen;
   app.innerHTML = `
-  <div class="report">
+  <div class="report" data-kg-view="analysis" id="rp-analysis">
     <div class="rp-top">
       <button class="btn sm ghost" id="ra-back">${ctx.backLabel || '← 返回报告'}</button>
       <b>${filter === 'all' ? '全部解析' : '错题解析'} · ${pos + 1} / ${list.length}</b>
@@ -6219,7 +6845,7 @@ function fmt(s) { const m = Math.floor(s / 60), r = s % 60; return (m < 10 ? '0'
 /* ---------- stats ---------- */
 /* ---------- 今日回溯：按组回看今天练过的每一道题 ---------- */
 const RV_MODE = Object.assign({}, MODE_LABEL, { ids: '复盘标记', legacy: '旧记录', review: '复习到期' });
-const PRACTICE_TITLE = { new: '练习新题', mix: '练习新题', review: '复习到期', wrong: '错题重练', wrongredo: '错题重练', fav: '收藏练习', material: '材料组题', ids: '复盘标记', exam: '模拟考试' };
+const PRACTICE_TITLE = { new: '练习新题', mix: '练习新题', review: '复习到期', wrong: '错题重练', wrongredo: '错题重练', wrongreview: '错题复习', fav: '收藏练习', material: '材料组题', ids: '复盘标记', exam: '模拟考试' };
 function rvDay(off) {
   const d = new Date(); d.setDate(d.getDate() - off);
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -6968,7 +7594,7 @@ async function viewSettings() {
     <div class="workspace-panel settings-panel">
     <fieldset class="palette-picker" id="st-palette">
       <legend>界面配色</legend>
-      <p class="sub settings-palette-note">先选色系，再从 3×3 色卡中挑选。色卡由浅到深展示主题色，选择后立即预览。</p>
+      <p class="sub settings-palette-note">8 个色系 × 3 档墨色（清 / 雅 / 浓）。只改主题墨色，纸面与墨字保持稳定；选择后立即预览。</p>
       <div class="palette-family-tabs" role="tablist" aria-label="配色色系">
         ${PALETTE_FAMILIES.map(([family, items]) => {
           const active = items.some(([id]) => id === palette);
@@ -7000,6 +7626,8 @@ async function viewSettings() {
         <button type="button" class="settings-switch" id="st-focus" role="switch" aria-labelledby="st-focus-title" aria-checked="false"></button></div>
       <div class="settings-toggle-row" id="st-navfit-row"><div><h3 id="st-navfit-title">收起桌面侧栏</h3><p class="sub">为内容区腾出空间 · Ctrl+B</p></div>
         <button type="button" class="settings-switch" id="st-navfit" role="switch" aria-labelledby="st-navfit-title" aria-checked="false"></button></div>
+      <div class="settings-toggle-row" id="st-float-row"><div><h3 id="st-float-title">学习时长悬浮窗</h3><p class="sub">在页面边缘显示「已学」总时长与当前任务时长，可拖动位置。</p></div>
+        <button type="button" class="settings-switch" id="st-float" role="switch" aria-labelledby="st-float-title" aria-checked="false"></button></div>
     </div>
     </div>
   </section>
@@ -7225,6 +7853,11 @@ async function viewSettings() {
   const nfb = document.getElementById('st-navfit');
   nfb.setAttribute('aria-checked', String(isNavFit()));
   nfb.onclick = () => setNavFit(!isNavFit());
+  const flbtn = document.getElementById('st-float');
+  if (flbtn) {
+    flbtn.setAttribute('aria-checked', String(isFloatOn()));
+    flbtn.onclick = () => setFloatOn(!isFloatOn());
+  }
   if (ME && ME.role === 'admin') initAdminSettings();
   initUserBackupSettings();
   try { renderTeacherBox(); } catch (e) { }   // 陪伴者督导：读我已绑定的陪伴者
@@ -7409,47 +8042,40 @@ function upgradeAccount() {
 
 /* ---------- 主题 / 字号 / 专注 ---------- */
 const THEME_ORDER = ['dark', 'light', 'auto'];
-/* 8 个色系 × 9 档浓度 = 72 种配色。同一色系只改彩度（淡→浓），色相保持一致；
-   pine（松墨绿）是默认配色，放在绿色系第三档位置，其余档位围绕它由淡到浓。
-   增删条目时同步改 style.css 的 `--palette-hue/--palette-chroma` 规则。 */
+/* 8 个色系 × 3 档墨色（清 / 雅 / 浓）= 24 种配色。
+   只染「墨色」（--brand 及其衍生：选中、热力图、侧栏、封面），纸面 / 墨字 / 边框保持中性稳定。
+   默认「松墨」即绿色系第 2 档；旧版 9 档（red-4…red-9 等）按 ceil(n/3) 就近迁移。
+   增删条目时同步改 style.css 的「墨色色谱」与 index.html 的迁移脚本。 */
 const PALETTE_FAMILIES = [
-  ['红', [['red-1', '藕粉'], ['red-2', '海棠'], ['red-3', '胭脂'],
-          ['red-4', '朱砂'], ['red-5', '赤丹'], ['red-6', '绛红'],
-          ['red-7', '丹霞'], ['red-8', '枫红'], ['red-9', '深绯']]],
-  ['橙', [['orange-1', '杏白'], ['orange-2', '蜜橘'], ['orange-3', '琥珀'],
-          ['orange-4', '橙金'], ['orange-5', '赤橙'], ['orange-6', '赭石'],
-          ['orange-7', '柿橙'], ['orange-8', '陶橘'], ['orange-9', '焦糖']]],
-  ['黄', [['yellow-1', '米白'], ['yellow-2', '鹅黄'], ['yellow-3', '秋葵'],
-          ['yellow-4', '银杏'], ['yellow-5', '姜黄'], ['yellow-6', '芥末'],
-          ['yellow-7', '麦穗'], ['yellow-8', '金盏'], ['yellow-9', '琥珀黄']]],
-  ['绿', [['green-1', '苔痕'], ['green-2', '豆青'], ['pine', '松墨绿'],
-          ['green-3', '竹青'], ['green-4', '苍翠'], ['green-5', '墨绿'],
-          ['green-6', '翠竹'], ['green-7', '森林'], ['green-8', '深松']]],
-  ['青', [['cyan-1', '月白'], ['cyan-2', '天青'], ['cyan-3', '湖青'],
-          ['cyan-4', '孔雀'], ['cyan-5', '黛青'], ['cyan-6', '深青'],
-          ['cyan-7', '碧波'], ['cyan-8', '青黛'], ['cyan-9', '深海青']]],
-  ['蓝', [['blue-1', '雾蓝'], ['blue-2', '浅蓝'], ['blue-3', '海蓝'],
-          ['blue-4', '靛蓝'], ['blue-5', '藏蓝'], ['blue-6', '夜蓝'],
-          ['blue-7', '天际'], ['blue-8', '远山'], ['blue-9', '深夜蓝']]],
-  ['紫', [['purple-1', '藕荷'], ['purple-2', '丁香'], ['purple-3', '藤紫'],
-          ['purple-4', '紫檀'], ['purple-5', '玄紫'], ['purple-6', '墨紫'],
-          ['purple-7', '烟紫'], ['purple-8', '葡萄'], ['purple-9', '幽紫']]],
-  ['灰', [['gray-1', '银灰'], ['gray-2', '浅灰'], ['gray-3', '石板'],
-          ['gray-4', '石墨'], ['gray-5', '炭灰'], ['gray-6', '墨黑'],
-          ['gray-7', '雾灰'], ['gray-8', '铁灰'], ['gray-9', '深岩']]],
+  ['红', [['red-1', '胭脂'], ['red-2', '朱砂'], ['red-3', '绛红']]],
+  ['橙', [['orange-1', '杏橙'], ['orange-2', '琥珀'], ['orange-3', '赭石']]],
+  ['黄', [['yellow-1', '麦黄'], ['yellow-2', '秋葵'], ['yellow-3', '姜黄']]],
+  ['绿', [['green-1', '豆青'], ['green-2', '松墨'], ['green-3', '深松']]],
+  ['青', [['cyan-1', '天青'], ['cyan-2', '黛青'], ['cyan-3', '深海']]],
+  ['蓝', [['blue-1', '雾蓝'], ['blue-2', '靛蓝'], ['blue-3', '藏蓝']]],
+  ['紫', [['purple-1', '丁香'], ['purple-2', '藤紫'], ['purple-3', '紫檀']]],
+  ['灰', [['gray-1', '银灰'], ['gray-2', '石板'], ['gray-3', '墨黑']]],
 ];
 const COLOR_PALETTES = PALETTE_FAMILIES.flatMap(([, items]) => items);
 const PALETTE_IDS = new Set(COLOR_PALETTES.map(([id]) => id));
-/* 旧版 12 色迁移到新色系，避免升级后配色被重置 */
+/* 旧版 12 色 / 9 档迁移到 3 档，避免升级后配色被重置 */
 const PALETTE_LEGACY = {
-  pine: 'pine', ocean: 'blue-4', iris: 'purple-3', rose: 'red-3', amber: 'orange-3',
-  slate: 'gray-4', glacier: 'cyan-3', indigo: 'blue-6', terracotta: 'red-5',
-  olive: 'green-4', oat: 'yellow-1', mulberry: 'purple-2',
+  pine: 'green-2', ocean: 'blue-2', iris: 'purple-1', rose: 'red-1', amber: 'orange-1',
+  slate: 'gray-2', glacier: 'cyan-1', indigo: 'blue-2', terracotta: 'red-2',
+  olive: 'green-2', oat: 'yellow-1', mulberry: 'purple-1',
 };
+for (const family of ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'gray']) {
+  for (let n = 4; n <= 9; n++) PALETTE_LEGACY[`${family}-${n}`] = `${family}-${Math.ceil(n / 3)}`;
+}
 function getPalette() {
   let id = document.documentElement.dataset.palette || '';
-  if (!PALETTE_IDS.has(id)) id = PALETTE_LEGACY[id] || 'pine';
-  return PALETTE_IDS.has(id) ? id : 'pine';
+  if (!PALETTE_IDS.has(id)) id = PALETTE_LEGACY[id] || 'green-2';
+  return PALETTE_IDS.has(id) ? id : 'green-2';
+}
+function getPalette() {
+  let id = document.documentElement.dataset.palette || '';
+  if (!PALETTE_IDS.has(id)) id = PALETTE_LEGACY[id] || 'green-2';
+  return PALETTE_IDS.has(id) ? id : 'green-2';
 }
 function setPalette(id) {
   id = PALETTE_LEGACY[id] || id;
@@ -9310,6 +9936,7 @@ function collectPrefs() {
     fontscale: getFont(),
     focus: isFocus() ? 1 : 0,
     navfit: isNavFit() ? 1 : 0,
+    floatOn: isFloatOn() ? 1 : 0,
     answerMode: getAnswerMode(),
     readw: getReadW(),
     sessionSize: loadSessionSize(),
@@ -9337,6 +9964,11 @@ function applyPrefs(d) {
     // 侧栏收起是纯界面状态：本机已明确设置过就以本机为准，避免刚收起就被账号旧值拉回
     if ((d.navfit === 0 || d.navfit === 1) && localStorage.getItem('kg_navfit') === null) {
       setNavFit(!!d.navfit);
+    }
+    if (d.floatOn === 0 || d.floatOn === 1) {
+      try { localStorage.setItem(FLOAT_ON_KEY, d.floatOn ? '1' : '0'); } catch (e) { }
+      document.getElementById('st-float')?.setAttribute('aria-checked', String(!!d.floatOn));
+      if (STF) stFloatRender();
     }
     if (d.readw && READW_ORDER.indexOf(d.readw) >= 0) { setReadW(d.readw); syncReadWSeg(); }
     if (+d.sessionSize >= 1) { try { localStorage.setItem(SESSION_SIZE_KEY, String(clampSessionSize(d.sessionSize))); } catch (e) { } }

@@ -642,18 +642,16 @@ class MaterialFormulaLayoutTest(unittest.TestCase):
 class DashboardTextShadowTest(unittest.TestCase):
     """总览卡片的文字阴影：影子取原字的对比色，向右下偏移 2px。"""
 
-    def test_shadow_is_opposite_color_and_offset_downright(self):
+    def test_shadow_is_soft_and_card_has_none(self):
         css = STYLE_CSS.read_text(encoding="utf-8")
-        # 白字配黑影、黑字配白影，两档方向都是「右下 2px 硬阴影」
-        self.assertIn("--ts-on-light: rgb(0 0 0 / .55)", css)
-        self.assertIn("--ts-on-dark:  rgb(255 255 255 / .92)", css)
-        self.assertIn(".dash.folio :is(.card,.folio-widget){text-shadow:2px 2px 0 var(--ts-card)}", css)
-        # 纸面卡片字色随主题反转，阴影方向必须跟着反，否则暗色下会变成「白字白影」等于没影
-        self.assertIn(".dash.folio .folio-study{text-shadow:2px 2px 0 var(--ts-on-light)}", css)
-        self.assertIn('.dash.folio .folio-study[data-text-color="dark"]{text-shadow:2px 2px 0 var(--ts-on-dark)}', css)
-        dark_block = re.search(r'html\[data-theme="dark"\]\{\s*--ts-card: var\(--ts-on-light\)', css)
-        self.assertIsNotNone(dark_block, "暗色主题没有把卡片阴影切到黑影")
-        # 进度条/色块朴素无字，跟着带阴影只会把整块弄脏
+        # 2026-12 配色重构：纸面卡片不再加 2px 硬投影；只有压在封面图上的浅字保留柔和投影
+        self.assertIn("--ts-on-light: rgb(0 0 0 / .45)", css)
+        self.assertIn("--ts-on-dark:  rgb(255 255 255 / .85)", css)
+        self.assertIn("--ts-card: none;", css)
+        self.assertIn(".dash.folio :is(.card,.folio-widget){text-shadow:none}", css)
+        self.assertIn(".dash.folio .folio-study{text-shadow:0 1px 2px var(--ts-on-light)}", css)
+        self.assertNotIn("text-shadow:2px 2px 0", css, "硬投影应已全部移除")
+        # 进度条/色块朴素无字，不跟着加阴影
         self.assertIn(".dash.folio :is(.mseg,.dash-track,.folio-goal-bar,.enc-badge,.tag){text-shadow:none}", css)
 
 
@@ -839,9 +837,13 @@ class ReviewLayoutAndPushFlowTest(unittest.TestCase):
 
     def test_dark_theme_overrides_wrong_and_correct_option_backgrounds(self):
         css = STYLE_CSS.read_text(encoding="utf-8")
-        self.assertIn("html[data-theme=\"dark\"] .opt.wrong{background:oklch(29% 0.045 27)", css)
-        self.assertIn("html[data-theme=\"dark\"] .opt.correct{background:oklch(28% 0.035 152)", css)
-        self.assertIn("html[data-theme=\"dark\"] .opt-picked.bad{color:oklch(82% 0.100 27)}", css)
+        # 选项对错底色改走语义 token（--ok-bg / --bad-bg），暗色由 token 自动切换，不再单独覆盖
+        self.assertIn(".opt.correct{border-color:var(--ok);border-left-color:var(--ok);background:var(--ok-bg)}", css)
+        self.assertIn(".opt.wrong{border-color:var(--bad);border-left-color:var(--bad);background:var(--bad-bg)}", css)
+        self.assertIn("--ok-bg:     oklch(94.5% 0.030 150);", css)
+        self.assertIn("--ok-bg:     oklch(28% 0.045 150);", css)
+        self.assertIn("--bad-bg:    oklch(29% 0.050 27);", css)
+        self.assertNotIn('html[data-theme="dark"] .opt.wrong{background:oklch(29% 0.045 27)', css)
 
     def test_paper_lock_lives_in_complete_paper_page_not_bank_year_list(self):
         source = APP_JS.read_text(encoding="utf-8")
