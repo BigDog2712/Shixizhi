@@ -167,6 +167,15 @@ class MaterialVisibleRuleTest(unittest.TestCase):
         # 独立题固定问法仍不补
         self.assertFalse(self.vis("言语理解与表达", "依次填入画横线部分最恰当的一项是", mat))
 
+    def test_para_number_after_250_chars_is_visible(self):
+        """段落编号落在材料 250 字之后（如《流浪地球》篇末①②③④）也必须识别。"""
+        mat = "正" * 300 + "……①第一处②第二处③第三处④第四处"
+        self.assertTrue(self.vis("言语理解与表达", "以下说法符合作者观点的是：", mat))
+        self.assertTrue(self.vis("言语理解与表达", "“这句话”应放到最后一段中的：", mat))
+        # 组头声明仍只在正文前 250 字内认，避免正文中途偶然出现“阅读下列”误判
+        self.assertFalse(self.vis("言语理解与表达", "下列说法正确的是：" + "字" * 80,
+                                  "正" * 300 + "阅读下面的文章，回答下列问题" + "①" * 1))
+
     def test_manual_material_whitelist(self):
         """无组头无段落编号的篇章组：逐题白名单放行，同组其它题不受影响。"""
         mat = "科学向来和正确画等号……关于“祝融星”的风波……"
@@ -375,18 +384,22 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         # 2026-12-16 篇章原文漏放修复：圈号段号/观点问法补 6 题（其中 5509664 原靠不确定题保护显示，
         # 规则计数 +1、review -1），祝融星组逐题白名单 3 题 → 规则显示 4455→4464、review 331→330、
         # hidden_final 2660→2652、shown_final 4786→4794。
+        # 2026-12-20 段落编号改用材料全文匹配（不再只看前 250 字）+ 篇章问法补原文/选文/最后一段/
+        # 汉字与阿拉伯数字段号：新放行 18 题（含用户截图 2020 北京乡镇《流浪地球》组 2453232/2453234），
+        # 其中 20 题原靠不确定题保护显示转为规则直放（review 330→310）→
+        # shown_rule 4464→4502、hidden_rule 2982→2944、hidden_final 2652→2634、shown_final 4794→4812。
         c = self.counts
         self.assertEqual(c["with_material"], 7446)
-        self.assertEqual(c["shown_rule"], 4464)
-        self.assertEqual(c["hidden_rule"], 2982)
-        self.assertEqual(c["review"], 330)
-        self.assertEqual(c["hidden_final"], 2652)
-        self.assertEqual(c["shown_final"], 4794)
+        self.assertEqual(c["shown_rule"], 4502)
+        self.assertEqual(c["hidden_rule"], 2944)
+        self.assertEqual(c["review"], 310)
+        self.assertEqual(c["hidden_final"], 2634)
+        self.assertEqual(c["shown_final"], 4812)
         self.assertEqual(c["ziliao_no_material"], 13)
 
     def test_review_by_module(self):
         self.assertEqual(self.counts["by_module"], {
-            "言语理解与表达": 217, "判断推理": 96, "数量关系": 15,
+            "言语理解与表达": 197, "判断推理": 96, "数量关系": 15,
             "常识判断": 1, "政治理论": 1,
         })
 
@@ -400,7 +413,8 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
     def test_screenshot_questions_keep_material(self):
         """2026-12-16 用户截图反馈的漏放题：做题页必须拿得到原文。"""
         for qid in ("4652263", "5509668", "4652248", "4652250",
-                    "5509665", "5509666", "1752838", "2448582"):
+                    "5509665", "5509666", "1752838", "2448582",
+                    "2453232", "2453234"):
             r = dict(self.con.execute("SELECT * FROM questions WHERE qid=?", (qid,)).fetchone())
             self.assertTrue(r["material"], qid)
             card = self.ns["clean_card"](r, reveal=False)
@@ -447,7 +461,7 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         self.assertEqual(hits, 190)
 
     def test_material_hidden_flag_distribution(self):
-        """全库 28287 题：material_hidden=1 只落在「本来有材料、被规则隐藏」的 2652 题上。
+        """全库 28287 题：material_hidden=1 只落在「本来有材料、被规则隐藏」的 2634 题上。
 
         本来就没材料的题（含 67 道题干带指代但无材料的题）与规则/保护放行的题都必须是 0。
         2026-12-15 复核补丁清空 5 题错配 material：旧值 2779 / 4568 → 2777 / 4565；
@@ -457,6 +471,7 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         2026-12-16 新增第一季模考卷 20 道带材料资料分析题（恒显示）→ 2660 / 4726。
         2026-12-16 下午新增 35/36/37 三季模考卷 60 道带材料资料分析题（恒显示）→ 2660 / 4786。
         2026-12-16 篇章原文漏放修复（圈号段落 + 祝融星组白名单）放行 8 题 → 2652 / 4794。
+        2026-12-20 段落编号全文匹配 + 篇章问法补全放行 18 题（含 2020 北京乡镇 2453232/2453234）→ 2634 / 4812。
         """
         flag1 = flag0_with_material = flag0_without_material = 0
         bad = []
@@ -473,9 +488,9 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
             else:
                 flag0_without_material += 1
         self.assertEqual(bad, [])
-        self.assertEqual(flag1, 2652)
-        self.assertEqual(flag0_with_material, 4794)
-        self.assertEqual(flag0_without_material, 28287 - 2652 - 4794)
+        self.assertEqual(flag1, 2634)
+        self.assertEqual(flag0_with_material, 4812)
+        self.assertEqual(flag0_without_material, 28287 - 2634 - 4812)
 
 
 class OptionBodyDedupTest(unittest.TestCase):
@@ -536,7 +551,7 @@ class FrontendVersionSyncTest(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         js = APP_JS.read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261218f")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261220a")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
         self.assertIn("const APP_VER = '%s';" % meta, js)
 

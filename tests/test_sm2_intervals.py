@@ -4,9 +4,11 @@
 GROW_FACTOR 里困难(3)=1.2 > 一般(4)=1.0，乘上 ease 之后困难档反而拉得更长，
 难题被越推越远。这里把「困难 < 一般 < 熟悉」锁成回归测试，避免以后调曲线又调反。
 
-下半部分（2026-12-18 复习间隔奖惩）：选项答对拉长到期日、答错缩短、没选不变；
-interval 必须始终是纯 SM-2 值（倍率不写回，否则复利增长会污染掌握度分桶与
-「逾期天数 ÷ 间隔」的排序分母），答错还要把虚高的 interval 收回到 due 以内。
+下半部分（2026-12-18 复习间隔奖惩；2026-12-19 修「答错四档全 1 天」）：选项答对
+拉长到期日、答错缩短、没选不变；interval 必须始终是纯 SM-2 值（倍率不写回，
+否则复利增长会污染掌握度分桶与「逾期天数 ÷ 间隔」的排序分母）。答错的到期日
+必须基于「本次该档位 SM-2 算出的 interval」打折，而不是卡片旧 interval ——
+旧 interval=1 时用旧值打折会让四档全部塌成 max(1, 1×0.6)=1 天。
 """
 
 import pathlib
@@ -83,6 +85,7 @@ class GradeOrderTest(unittest.TestCase):
 
 
 MATURE = {"ease": 2.5, "interval": 10, "repetitions": 2, "lapses": 0, "status": "review"}
+FRESH = {"ease": 2.5, "interval": 0, "repetitions": 0, "lapses": 0, "status": "new"}
 
 
 class AnswerStreakTest(unittest.TestCase):
@@ -139,17 +142,49 @@ class AnswerAffectsDueNotIntervalTest(unittest.TestCase):
     """核心约束：客观对错只改 due_days，interval 始终是纯 SM-2 值。"""
 
     def test_interval_identical_regardless_of_answer(self):
-        """同一 state + 同一档位，无论答对答错没选，interval 都一致（答错档另有收回，见下）。"""
-        for grade in (4, 5):
+        """同一 state + 同一档位，无论答对答错没选，interval 都一致。"""
+        for grade in (3, 4, 5):
             base = sm2.grade_state(MATURE, grade, "std", None, answer=None, streak=0)
             right = sm2.grade_state(MATURE, grade, "std", None, answer=True, streak=0)
-            self.assertEqual(right["interval"], base["interval"])
-            self.assertGreater(right["due_days"], base["due_days"])
+            wrong = sm2.grade_state(MATURE, grade, "std", None, answer=False, streak=0)
+            with self.subTest(grade=grade):
+                self.assertEqual(right["interval"], base["interval"])
+                self.assertEqual(wrong["interval"], base["interval"])
+                self.assertGreater(right["due_days"], base["due_days"])
 
     def test_right_extends_due(self):
         base = sm2.grade_state(MATURE, 4, "std", None, answer=None)
         right = sm2.grade_state(MATURE, 4, "std", None, answer=True)
         self.assertEqual(right["due_days"], round(base["interval"] * 1.25))
+
+    def test_right_answer_streak_tiers_extend_due_only(self):
+        """答对只拉长 due：连对档位逐级收敛，interval 始终不变且 due 不早于 interval。"""
+        base = sm2.grade_state(MATURE, 4, "std", None, answer=None, streak=0)
+        for streak, mult in ((0, 1.25), (1, 1.15), (2, 1.08), (3, 1.05), (9, 1.05)):
+            got = sm2.grade_state(MATURE, 4, "std", None, answer=True, streak=streak)
+            with self.subTest(streak=streak):
+                self.assertEqual(got["interval"], base["interval"])
+                self.assertEqual(got["due_days"], round(base["interval"] * mult))
+                self.assertGreaterEqual(got["due_days"], base["interval"])
+
+    def test_new_card_right_grades_ordered(self):
+        """新题首评答对：四档 due 仍保持 困难≤一般<熟悉（默认 1/3/5 天 -> 1/4/6 天）。"""
+        dues = {g: sm2.grade_state(FRESH, g, "std", None, answer=True, streak=0)["due_days"]
+                for g in GRADES}
+        self.assertEqual(dues, {1: 1, 3: 1, 4: 4, 5: 6})
+        self.assertLess(dues[3], dues[4])
+        self.assertLess(dues[4], dues[5])
+
+    def test_right_answer_never_compounds_across_reviews(self):
+        """连续答对只乘本次 due、不写回 interval：多轮后 interval 与不选选项完全一致。"""
+        state_none, state_right = dict(MATURE), dict(MATURE)
+        for round_no in range(4):
+            a = sm2.grade_state(state_none, 4, "std", None, answer=None, streak=0)
+            b = sm2.grade_state(state_right, 4, "std", None, answer=True, streak=round_no)
+            with self.subTest(round=round_no):
+                self.assertEqual(b["interval"], a["interval"])
+                self.assertGreaterEqual(b["due_days"], a["due_days"])
+            state_none, state_right = dict(a), dict(b)
 
     def test_none_keeps_due_equal_to_interval(self):
         base = sm2.grade_state(MATURE, 4, "std", None, answer=None, streak=0)
@@ -158,24 +193,34 @@ class AnswerAffectsDueNotIntervalTest(unittest.TestCase):
         got = sm2.grade_state(MATURE, 4, "std", None, answer=None, streak=-4)
         self.assertEqual(got["due_days"], got["interval"])
 
-    def test_wrong_shrinks_due_and_pulls_interval_down(self):
-        """答错：due 从「原本的间隔」打折起算，且 interval 收回到 due 以内。
-
-        否则会出现「interval=195 却 36 天就复习」的错位，把掌握度分桶与
-        「逾期天数 ÷ 间隔」的排序分母一起带偏。"""
+    def test_wrong_shrinks_due_from_this_grade_interval(self):
+        """答错：due = 本次该档 SM-2 interval × 0.60，interval 保持纯 SM-2 不变。"""
         for grade in (3, 4, 5):
+            base = sm2.grade_state(MATURE, grade, "std", None, answer=None, streak=0)
             got = sm2.grade_state(MATURE, grade, "std", None, answer=False, streak=0)
             with self.subTest(grade=grade):
-                self.assertEqual(got["due_days"], round(MATURE["interval"] * 0.60))
-                self.assertLessEqual(got["interval"], got["due_days"])
-                self.assertLessEqual(got["interval"], MATURE["interval"])
+                self.assertEqual(got["due_days"], round(base["interval"] * 0.60))
+                self.assertLess(got["due_days"], base["due_days"])
+                self.assertEqual(got["interval"], base["interval"])
 
-    def test_wrong_never_pushes_due_beyond_original(self):
-        """无论连对多少次，答错一次都必须把到期日拉回原间隔以内（连击被 -1 重置）。"""
-        for streak in (0, 5, 20):
-            got = sm2.grade_state(MATURE, 5, "std", None, answer=False, streak=streak)
-            with self.subTest(streak=streak):
-                self.assertLessEqual(got["due_days"], MATURE["interval"])
+    def test_wrong_never_later_than_unanswered(self):
+        """无论连对多少次，答错一次都不会比「没选选项」更晚（连击被 -1 重置）。"""
+        for grade in (3, 4, 5):
+            base = sm2.grade_state(MATURE, grade, "std", None, answer=None, streak=0)
+            for streak in (0, 5, 20):
+                got = sm2.grade_state(MATURE, grade, "std", None, answer=False, streak=streak)
+                with self.subTest(grade=grade, streak=streak):
+                    self.assertLessEqual(got["due_days"], base["due_days"])
+                    self.assertLess(got["due_days"], base["interval"])
+
+    def test_wrong_streak_tightens_due(self):
+        """连错 ≥2 次（倍率 0.50）比首错（0.60）的到期日更短，但 interval 依旧不变。"""
+        first = sm2.grade_state(MATURE, 4, "std", None, answer=False, streak=0)
+        again = sm2.grade_state(MATURE, 4, "std", None, answer=False, streak=-1)
+        self.assertEqual(first["due_days"], round(first["interval"] * 0.60))
+        self.assertEqual(again["due_days"], round(again["interval"] * 0.50))
+        self.assertLess(again["due_days"], first["due_days"])
+        self.assertEqual(again["interval"], first["interval"])
 
     def test_wrong_ease_penalty_only_when_grade_low(self):
         """答错额外扣 ease 只发生在 grade<3；grade>=3 答错不加 ease 也不额外扣。"""
@@ -183,6 +228,91 @@ class AnswerAffectsDueNotIntervalTest(unittest.TestCase):
         self.assertAlmostEqual(low["ease"], round(MATURE["ease"] - sm2.ANSWER_WRONG_EASE_PENALTY, 3))
         high = sm2.grade_state(MATURE, 5, "std", None, answer=False, streak=0)
         self.assertAlmostEqual(high["ease"], MATURE["ease"])
+
+
+class WrongAnswerGradientTest(unittest.TestCase):
+    """回归：答错后四档不能塌缩成同一天（线上反馈「答错四档全部 1 天」）。"""
+
+    def _dues(self, state, answer=False, pacing="std", cfg=None, streak=0):
+        return {g: sm2.grade_state(state, g, pacing, cfg, answer=answer, streak=streak)["due_days"]
+                for g in GRADES}
+
+    def test_new_card_wrong_keeps_four_grade_gradient(self):
+        """新题默认配置答错：至少 困难 1 / 一般 2 / 熟悉 3 天，绝不是四档全 1 天。"""
+        dues = self._dues(FRESH, answer=False)
+        self.assertEqual(dues, {1: 1, 3: 1, 4: 2, 5: 3})
+        self.assertGreater(len(set(dues.values())), 1)
+        self.assertLess(dues[3], dues[4])
+        self.assertLess(dues[4], dues[5])
+        self.assertLessEqual(dues[1], dues[3])
+
+    def test_new_card_wrong_gradient_with_custom_days(self):
+        dues = self._dues(FRESH, answer=False, cfg=CUSTOM)
+        self.assertEqual(dues, {1: 1, 3: 1, 4: 2, 5: 3})
+        self.assertLess(dues[3], dues[4])
+        self.assertLess(dues[4], dues[5])
+
+    def test_interval_one_states_wrong_not_collapsed(self):
+        """interval=1 的各种状态（新题/学习中/复习中）答错四档不全是 1 天且 困难<一般<熟悉。"""
+        states = [
+            {"ease": 2.5, "interval": 1, "repetitions": 0, "lapses": 0, "status": "new"},
+            {"ease": 2.5, "interval": 1, "repetitions": 1, "lapses": 0, "status": "learning"},
+            {"ease": 2.5, "interval": 1, "repetitions": 2, "lapses": 0, "status": "review"},
+            {"ease": 2.5, "interval": 1, "repetitions": 3, "lapses": 0, "status": "review"},
+        ]
+        for state in states:
+            for streak in (0, -1):
+                dues = self._dues(state, answer=False, streak=streak)
+                with self.subTest(state=state, streak=streak):
+                    self.assertGreater(len(set(dues.values())), 1)
+                    self.assertLess(dues[3], dues[4])
+                    self.assertLess(dues[4], dues[5])
+                    self.assertLessEqual(dues[1], dues[3])
+
+    def test_mature_card_wrong_shorter_and_ordered(self):
+        """成熟题答错：四档保持区分与顺序，且每档都比「没选选项」更短。"""
+        none = self._dues(MATURE, answer=None)
+        wrong = self._dues(MATURE, answer=False)
+        self.assertLess(wrong[3], wrong[4])
+        self.assertLess(wrong[4], wrong[5])
+        self.assertLessEqual(wrong[1], wrong[3])
+        for g in (3, 4, 5):
+            self.assertLess(wrong[g], none[g])
+
+    def test_wrong_grid_invariants(self):
+        """全网格不变量：due≥1、interval≥1、档位不逆序、答错不晚于未答、答对不早于未答。"""
+        for pacing in ("tight", "std", "loose"):
+            for ease in (1.3, 1.9, 2.5, 3.0):
+                for interval in (0, 1, 2, 3, 5, 10, 40):
+                    for reps in (0, 1, 2, 3, 6):
+                        for status in ("new", "learning", "review"):
+                            state = {"ease": ease, "interval": interval, "repetitions": reps,
+                                     "lapses": 1 if status == "review" else 0, "status": status}
+                            cfg_key = (pacing, ease, interval, reps, status)
+                            base = {g: sm2.grade_state(state, g, pacing)
+                                    for g in GRADES}
+                            for streak in (-2, 0, 3):
+                                for answer in (None, True, False):
+                                    got = {g: sm2.grade_state(state, g, pacing, None,
+                                                              answer=answer, streak=streak)
+                                           for g in GRADES}
+                                    with self.subTest(cfg=cfg_key, answer=answer, streak=streak):
+                                        for g in GRADES:
+                                            self.assertGreaterEqual(got[g]["due_days"], 1)
+                                            self.assertGreaterEqual(got[g]["interval"], 1)
+                                            self.assertLessEqual(got[g]["due_days"], sm2.MAX_INTERVAL)
+                                            self.assertEqual(got[g]["interval"], base[g]["interval"])
+                                        self.assertLessEqual(got[1]["due_days"], got[3]["due_days"])
+                                        self.assertLessEqual(got[3]["due_days"], got[4]["due_days"])
+                                        self.assertLessEqual(got[4]["due_days"], got[5]["due_days"])
+                                        if answer is False:
+                                            for g in GRADES:
+                                                self.assertLessEqual(got[g]["due_days"],
+                                                                     base[g]["due_days"])
+                                        if answer is True:
+                                            for g in GRADES:
+                                                self.assertGreaterEqual(got[g]["due_days"],
+                                                                        base[g]["due_days"])
 
 
 class MaxIntervalTest(unittest.TestCase):

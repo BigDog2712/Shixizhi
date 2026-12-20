@@ -30,7 +30,7 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261218f"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261220a"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
 TODAY = "2026-12-17"
@@ -140,10 +140,10 @@ class TrendStaticContractTest(unittest.TestCase):
                             "正文每行必须以新增 / 优化 / 修复开头：%r" % ln[:12])
         self.assertTrue(any(ln.startswith("优化：") for ln in body), "本次改动必须用「优化：」说明")
         self.assertTrue(any(ln.startswith("修复：") for ln in body), "本次改动必须用「修复：」说明")
-        self.assertTrue(any("练习与复习" in ln and "今日已学" in ln for ln in body))
-        self.assertTrue(any("画笔图标缩小并居中" in ln for ln in body))
-        self.assertTrue(any("总览趋势模块无需横向滚动" in ln for ln in body))
-        self.assertTrue(any("原始缩放下只保留页面滚动" in ln for ln in body))
+        self.assertTrue(any("复习答对" in ln and "到期日" in ln for ln in body))
+        self.assertTrue(any("四档掌握程度" in ln and "区分" in ln for ln in body))
+        self.assertTrue(any("篇章阅读" in ln and "原文" in ln for ln in body))
+        self.assertTrue(any("《流浪地球》" in ln for ln in body))
         self.assertEqual(tail, "刷新页面即可生效。")
         self.assertNotIn("server.py", notes)
         self.assertNotIn("app.js", notes)
@@ -151,6 +151,7 @@ class TrendStaticContractTest(unittest.TestCase):
         # 公告与 CHANGELOG 首段一致；历史构建的趋势说明也保留在日志里
         changelog = CHANGELOG_MD.read_text(encoding="utf-8")
         self.assertIn(notes.strip(), changelog, "CHANGELOG 必须收录与 APP_RELEASE_NOTES 一致的公告原文")
+        self.assertIn("shixizhi-1.0.0-preview.20261220a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218b", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261217h", changelog)

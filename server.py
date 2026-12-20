@@ -1914,8 +1914,8 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("优化：练习与复习的顶栏显示今日已学，右侧画笔图标缩小并居中；\n"
-"修复：笔记输入框不再越界，编辑时画笔按钮自动让开；总览趋势模块无需横向滚动，底栏不遮挡末尾内容；答题页原始缩放下只保留页面滚动。\n"
+APP_RELEASE_NOTES = ("优化：复习答对时按连对次数延长下次到期日，答错时缩短，但四档掌握程度仍按忘记 / 困难 / 一般 / 熟悉区分；\n"
+"修复：篇章阅读题（如 2020 北京乡镇《流浪地球》组）做题页重新显示原文，题干含「原文」「选文」「最后一段」或段号写在材料后段时不再误藏。\n"
 "刷新页面即可生效。")
 
 
@@ -2380,8 +2380,9 @@ _PARA_NUM = re.compile(r"[①②③④⑤⑥⑦⑧⑨⑩]")
 # 2026-12-16 补：题干直接写「第②段/第④段」也算篇章内容型问法（旧正则只认汉字/阿拉伯数字段号，
 # 圈号段号漏判）；「观点 / 是指 / 主要讲的是 / 内容是」同属篇章问法，避免因为没写「意在」被藏掉。
 _PARA_STEM = re.compile(
-    r"文意|文章|本文|文中|主旨|论述|表述|推断|概括|理解|原因|作用|主要说明|意在|强调|"
-    r"第\s*[①②③④⑤⑥⑦⑧⑨⑩]\s*段|观点|是指|主要讲的是|内容是")
+    r"文意|文章|本文|文中|原文|选文|主旨|论述|表述|推断|概括|理解|原因|作用|主要说明|"
+    r"意在|强调|观点|是指|主要讲的是|内容是|最后一段|"
+    r"第\s*[①②③④⑤⑥⑦⑧⑨⑩一二三四五六七八九十\d]+\s*段")
 # 独立题固定问法：命中这些则即便有段落编号也不补（"这段文字"指题干自身，不是材料）。
 _PARA_STEM_EXCL = re.compile(
     r"下列句子|填入画横线|依次填入|填入划线|成语使用|语病|歧义|语序|排序|比喻|衔接|"
@@ -2503,15 +2504,18 @@ def material_visible(module, stem=None, material=None, material_ref=None, qid=""
             return True
     yuyan = "言语" in mod
     if material:
-        plain_mat = re.sub(r"<[^>]+>", "", material)[:250]
-        if _MAT_HEADER.search(plain_mat):
+        plain_mat = re.sub(r"<[^>]+>", "", material)
+        # 组头声明只认正文前 250 字；段落编号可能在文末（如《流浪地球》篇末的①②③④），
+        # 必须用全文匹配，否则整篇会因编号落在 250 字之外被误藏。
+        plain_mat_head = plain_mat[:250]
+        if _MAT_HEADER.search(plain_mat_head):
             # 护栏：言语长题干独立题的"文中/上面短文"指题干自身，禁用 pointer 路径。
             pointer_ok = _MAT_POINTER.search(plain_stem) and not (
                 yuyan and len(plain_stem) > YUYAN_INDEPENDENT_STEM)
             if pointer_ok or len(plain_stem) < MAT_SHORT_STEM:
                 return True
         # 补B：无组头但材料有段落编号 + 篇章内容型题干 → 真篇章阅读
-        if not _MAT_HEADER.search(plain_mat) and _PARA_NUM.search(plain_mat):
+        if not _MAT_HEADER.search(plain_mat_head) and _PARA_NUM.search(plain_mat):
             if (yuyan and len(plain_stem) < MAT_SHORT_STEM
                     and _PARA_STEM.search(plain_stem) and not _PARA_STEM_EXCL.search(plain_stem)):
                 return True

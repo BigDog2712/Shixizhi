@@ -12,12 +12,19 @@ pacing（复习节奏，用户可调，乘在算出的间隔上）：
   tight 紧凑 ×0.7 / std 标准 ×1.0 / loose 舒缓 ×1.6
 
 客观对错（选项答对/答错）与四档掌握程度是两件事，互不覆盖：
-  - 掌握程度照旧走 SM-2，interval 只由它决定（本函数的 interval 始终是纯 SM-2 值）；
+  - 掌握程度照旧走 SM-2，interval 只由它决定（本函数的 interval 始终是纯 SM-2 值，
+    answer 传 True/False/None 都不改变 interval）；
   - 「选项是否答对」只乘在**本次到期日 due** 上：答对拉长、答错缩短，
     并带上有符号连击（连续答对越多倍率越温和，连续答错再打一档）；
   - 没选选项直接选掌握程度 -> answer=None -> 倍率 1.0，间隔一点不变。
   乘数不写回 interval：写回会与 ease × GROW_FACTOR 链式相乘造成复利（10→31→90→243），
   也会污染掌握度分桶（mastery_bucket 按 interval 分）与「逾期天数/间隔」排序的分母。
+  - 答错时的 due 以「本次该档位 SM-2 算出的 interval」为基数再打折，而不是卡片的旧
+    interval：旧写法用 cur 作基数时，cur=1 的题（新题首评、学习中的题、被压回过 1 的
+    题）四档都会被压成 max(1, 1×0.6)=1 天，且困难/一般/熟悉三档塌成同一天；
+  - 打折取整可能把相邻档压到同一天（如 SM-2 1/2/3 天 ×0.6 -> 1/1/2）：只要本档
+    SM-2 interval 严格长于更低一档，到期日就至少晚它一天，且绝不超过未扣分的
+    interval，保证「忘记 ≤ 困难 < 一般 < 熟悉」的梯度不被取整抹平。
 """
 import datetime
 
@@ -38,7 +45,9 @@ GROW_FACTOR = {5: 1.3, 4: 1.0, 3: 0.5}
 # 再往上叠乘意义不大（题已经会了），反而会把到期日推到「一年后才见」。
 ANSWER_RIGHT_MULT = ((1, 1.25), (2, 1.15), (3, 1.08))   # (连对档, 倍率)
 ANSWER_RIGHT_MAX_MULT = 1.05                            # 连对 4 次及以上
-# 答错：首答 ×0.60，连错 2 次及以上 ×0.50 —— 越连错越该明天就再来一遍。
+# 答错：首答 ×0.60，连错 2 次及以上 ×0.50 —— 越连错越该早一点再来一遍。
+# 倍率乘在「本次该档位 SM-2 算出的 interval」上（grade<3 乘在忘记档天数上），
+# 不乘卡片旧 interval，也不写回 interval。
 ANSWER_WRONG_MULT = ((1, 0.60), (2, 0.50))
 ANSWER_WRONG_MIN_MULT = 0.50
 # 答错时额外扣的 ease（SM-2 原版的<3 档本来就不加 ease，这里再压一档，
@@ -97,13 +106,12 @@ def first_intervals(intervals=None):
     first[5] = max(first[4] + 1, first[5])             # 熟悉必须晚于一般
     return configured, first
 
-def grade_state(state, grade, pacing="std", intervals=None, answer=None, streak=0):
-    """state: dict(ease,interval,repetitions,lapses,status). grade in {1,3,4,5}。
-    返回新的 dict 含 due。interval 单位=天。intervals 可覆盖四档首次复习天数。
-    answer: True=选项答对 / False=选项答错 / None=没选选项（间隔完全不变）。
-    streak: 修改前的带符号连击数（srs.ans_streak），决定本次倍率档位。
-    返回里额外带 ans_streak（结算后连击）/ due_days（实际到期天数）/ answer_mult（本次倍率）。
-    注意：返回的 interval 始终是纯 SM-2 值，客观对错只乘在 due 上。"""
+def _sm2_step(state, grade, pacing="std", intervals=None):
+    """纯 SM-2 推进一步（与客观对错无关）：返回新 interval/reps/ease/lapses/status。
+
+    只依赖 state / grade / pacing / intervals：客观对错倍率与「答错扣 ease」都在
+    grade_state 外层处理，因此同一 state 同一档位算出的 SM-2 interval 与 answer 无关。
+    """
     configured, first_interval = first_intervals(intervals)
     ease = float(state.get("ease") or 2.5)
     interval = int(state.get("interval") or 0)
@@ -112,7 +120,6 @@ def grade_state(state, grade, pacing="std", intervals=None, answer=None, streak=
     status = state.get("status") or "new"
     grade = int(grade)
     mult = PACING_MULT.get(pacing, 1.0)
-    ans_streak, _ = streak_after(streak, answer)
 
     if grade < 3:  # 忘记 / relearn：按忘记档设定的天数再次到期
         reps = 0
@@ -120,10 +127,6 @@ def grade_state(state, grade, pacing="std", intervals=None, answer=None, streak=
         if status == "review":
             lapses += 1
         status = "learning"
-        # 答错时 SM-2 本来就不加 ease；这里额外再压一档，让「记不住又答错」的题
-        # 下次回来得更早。答对但自评忘记 -> 照常加 ease（记忆确实在变好）。
-        if answer is False:
-            ease = max(1.3, ease - ANSWER_WRONG_EASE_PENALTY)
     else:
         cur = interval
         reps += 1
@@ -145,33 +148,76 @@ def grade_state(state, grade, pacing="std", intervals=None, answer=None, streak=
                            else max(cur + 1, round(cur * ease)))
                 good_iv = max(1, round(good_iv * mult))
                 interval = max(1, min(interval, good_iv - 1))
-        # SM-2 ease 更新：选项答错时不加 ease（且已在上面扣过），其余情况按原版公式。
-        # 纯自评（没选选项）不惩罚，与今天行为一致。
-        if answer is not False:
-            ease = ease + (0.1 - (5 - grade) * (0.08 + (5 - grade) * 0.02))
-            if ease < 1.3:
-                ease = 1.3
+        # SM-2 ease 更新：选项答错时由 grade_state 改回原值（不加 ease 也不额外扣），
+        # 其余情况按原版公式。纯自评（没选选项）不惩罚，与今天行为一致。
+        ease = ease + (0.1 - (5 - grade) * (0.08 + (5 - grade) * 0.02))
+        if ease < 1.3:
+            ease = 1.3
         status = "review" if reps >= 2 else "learning"
 
     # 今日题目今日不复习：即便评为「忘记」(interval=0)，到期日也排到明天，
     # 不让当天做过的题立刻回到「今日待复习」与复习池里（想重做请走「错题重练」）。
     interval = max(1, min(MAX_INTERVAL, interval))
+    return dict(interval=interval, repetitions=reps, ease=ease,
+                lapses=lapses, status=status)
+
+
+def _wrong_due_days(state, grade, pacing, intervals, interval, ans_mult):
+    """答错时的到期天数：本次该档 SM-2 interval × 答错倍率，至少 1 天。
+
+    取整可能把相邻两档压成同一天（如 SM-2 1/2/3 天 ×0.6 -> 1/1/2）。只要本档的
+    SM-2 interval 严格长于更低一档的，到期日就至少晚它一天；上限是本次未扣分的
+    interval，所以绝不会因为兜底反而比「没选选项」更晚。
+    """
+    due = max(1, round(interval * ans_mult))
+    if grade <= 3:
+        return due
+    prev_grade = 4 if grade == 5 else 3
+    prev_interval = _sm2_step(state, prev_grade, pacing, intervals)["interval"]
+    prev_due = _wrong_due_days(state, prev_grade, pacing, intervals, prev_interval, ans_mult)
+    if interval > prev_interval:
+        # 本档 SM-2 更长：到期日至少晚一天，防止取整把相邻档压成同一天
+        return min(interval, max(due, prev_due + 1))
+    if interval == prev_interval:
+        # SM-2 自己两档一样长（如 ease 很低时一般=熟悉）：只保持不逆序
+        return min(interval, max(due, prev_due))
+    return due
+
+
+def grade_state(state, grade, pacing="std", intervals=None, answer=None, streak=0):
+    """state: dict(ease,interval,repetitions,lapses,status). grade in {1,3,4,5}。
+    返回新的 dict 含 due。interval 单位=天。intervals 可覆盖四档首次复习天数。
+    answer: True=选项答对 / False=选项答错 / None=没选选项（间隔完全不变）。
+    streak: 修改前的带符号连击数（srs.ans_streak），决定本次倍率档位。
+    返回里额外带 ans_streak（结算后连击）/ due_days（实际到期天数）/ answer_mult（本次倍率）。
+    注意：返回的 interval 始终是纯 SM-2 值（与 answer 无关），客观对错只乘在 due 上；
+    答错时 due 以本次该档 SM-2 算出的 interval 为基数打折，而不是卡片旧 interval。"""
+    grade = int(grade)
+    step = _sm2_step(state, grade, pacing, intervals)
+    ans_streak, _ = streak_after(streak, answer)
+    base_ease = float(state.get("ease") or 2.5)
+    if answer is False and grade < 3:
+        # 答错时 SM-2 本来就不加 ease；自评忘记又答错再额外压一档，让「记不住又答错」
+        # 的题下次回来得更早。答对但自评忘记 -> 照常（grade<3 不更新 ease）。
+        ease = max(1.3, base_ease - ANSWER_WRONG_EASE_PENALTY)
+    elif answer is False:
+        # grade>=3 但选项答错：不承认 SM-2 的 ease 增长（保持原 ease，也不额外扣），
+        # 否则会出现「答错但选熟悉」反而 ease +0.1 的漏洞。
+        ease = base_ease
+    else:
+        ease = step["ease"]
+
+    interval = step["interval"]
     ans_mult = answer_multiplier(answer, streak)
-    if answer is False and grade >= 3:
-        # 答错：SM-2 算出的增长不予承认——从「原来的间隔」打折重新起算，
-        # 且绝不比原来更远（cur 为今天的起点间隔）。同时把虚高的 interval
-        # 收回来，否则会出现「interval=195 却 36 天就复习」的错位，
-        # 把掌握度分桶和「逾期天数÷间隔」的排序分母一起带偏。
-        base_days = cur if cur > 0 else interval
-        due_days = max(1, round(base_days * ans_mult))
-        interval = min(interval, due_days)
+    if answer is False:
+        due_days = _wrong_due_days(state, grade, pacing, intervals, interval, ans_mult)
     else:
         due_days = round(interval * ans_mult)
     due_days = max(1, min(MAX_INTERVAL, int(due_days)))
     due = add_days(due_days)
-    return dict(ease=round(ease, 3), interval=interval, repetitions=reps,
-                lapses=lapses, status=status, due=due, ans_streak=ans_streak,
-                due_days=due_days, answer_mult=ans_mult)
+    return dict(ease=round(ease, 3), interval=interval, repetitions=step["repetitions"],
+                lapses=step["lapses"], status=step["status"], due=due,
+                ans_streak=ans_streak, due_days=due_days, answer_mult=ans_mult)
 
 # 掌握度分桶（用于总览统计），基于 interval
 def mastery_bucket(interval):
