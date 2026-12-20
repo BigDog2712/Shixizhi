@@ -39,12 +39,18 @@ CSV_DROPPED = DELIVERY / "丢弃题修复清单.csv"
 # 27907→28287、ai 非空保持 15710、导入试卷 260→640。
 # 2026-12-20：导入《四海公考 · 资料分析600题（2026）》600 题（qid 91000001–91000600，source=导入试卷，
 # 不写 ai_json），基线刷新：28287→28887、ai 非空保持 15710、导入试卷 640→1240。
-AI_ROWS = 28887
-AI_NONEMPTY = 15710
-AI_COLS_SHA256 = "a163141d6e8278ceea8c0480ff2519bc692537ebdd07e05940d2999a889cf17e"
-SOURCES = {"原始库": 16224, "真题录入": 140, "蒸馏库": 11282, "补录": 1, "导入试卷": 1240}
+# 2026-12-20 二次清理：资料分析删除非五题组 740 题 + 无材料散题 181 题，共 921 题
+# （蒸馏库 -719、导入试卷 -100、原始库 -82、真题录入 -20），基线刷新：
+# 28887→27966、ai 非空 15710→15642（删掉 68 条带 ai_json 的题）、本地新题 141→121。
+AI_ROWS = 27966
+AI_NONEMPTY = 15642
+AI_COLS_SHA256 = "1a18cef03d5f9e23782ca776b372e70c2f263d342498f8a8631f383c9558940e"
+SOURCES = {"原始库": 16142, "真题录入": 120, "蒸馏库": 10563, "补录": 1, "导入试卷": 1140}
 LOCAL_NEW_ID_RANGE = (92406, 92546)
-LOCAL_NEW_COUNT = 141
+LOCAL_NEW_COUNT = 121
+# 2026-12-20 资料分析清理中被删除的题号（旧修复/复核记录里只剩留档）
+PURGED_QIDS = ("12882058", "52117", "5658328", "5658329", "5658331", "5658332", "827355")
+PURGED_CLEARED_QIDS = ("12882058", "52117", "827355")
 
 PROTECTED = ("ai_json", "ai_model", "ai_at", "source")
 # 已修正并摘除疑点标注的 18 题（doubt 清空；CSV 仍按 1577 行留档，库里 doubt<>'' = 1559）
@@ -166,23 +172,33 @@ class BankAfterFixTest(unittest.TestCase):
         cls.con.close()
 
     def test_all_fixes_applied(self):
+        missing = []
         for f in self.fixes:
             row = self.con.execute(
                 "SELECT %s FROM questions WHERE qid=?" % ",".join(f["fields"]),
                 (f["qid"],)).fetchone()
-            self.assertIsNotNone(row, f["qid"])
+            if row is None:
+                missing.append(f["qid"])
+                continue
             for i, field in enumerate(f["fields"]):
                 self.assertEqual(row[i], f["fields"][field], "%s.%s 未落库" % (f["qid"], field))
+        # 2026-12-20 资料分析清理删掉的旧修复题（不在库内属预期）
+        self.assertEqual(sorted(set(missing)), sorted(PURGED_QIDS))
 
     def test_plan_all_done_no_conflict(self):
         rows = self.m.plan(self.con, self.m.load_fixes(str(FIX_JSON))["fixes"])
         self.assertEqual(len(rows), 75)
-        self.assertEqual([r["status"] for r in rows if r["status"] != "done"], [])
+        # 清理后库内已不存在的 7 题（共 26 个字段行）显示 missing_row，其余全部 done
+        miss = sum(len(f["fields"]) for f in self.fixes if f["qid"] in PURGED_QIDS)
+        bad = [r for r in rows if r["status"] != "done"]
+        self.assertEqual(len(bad), miss)
+        self.assertTrue(all(r["status"] == "missing_row" for r in bad))
+        self.assertEqual({r["qid"] for r in bad}, set(PURGED_QIDS))
 
     def test_totals_and_ai_columns_untouched(self):
         q = lambda sql: self.con.execute(sql).fetchone()[0]
         self.assertEqual(q("SELECT COUNT(*) FROM questions"), AI_ROWS)
-        self.assertEqual(q("SELECT COUNT(*) FROM questions WHERE IFNULL(doubt,'')<>''"), 1559)
+        self.assertEqual(q("SELECT COUNT(*) FROM questions WHERE IFNULL(doubt,'')<>''"), 1380)
         self.assertEqual(q("SELECT COUNT(*) FROM questions WHERE IFNULL(ai_json,'')<>''"), AI_NONEMPTY)
         n, sha = _ai_hash(self.con)
         self.assertEqual(n, AI_ROWS)
@@ -200,8 +216,11 @@ class BankAfterFixTest(unittest.TestCase):
             "SELECT COUNT(*) FROM questions WHERE id BETWEEN ? AND ?", (lo, hi)).fetchone()[0],
             LOCAL_NEW_COUNT)
         for f in self.fixes:
-            rid = self.con.execute("SELECT id FROM questions WHERE qid=?", (f["qid"],)).fetchone()[0]
-            self.assertFalse(lo <= rid <= hi, f["qid"])
+            row = self.con.execute("SELECT id FROM questions WHERE qid=?", (f["qid"],)).fetchone()
+            if row is None:
+                self.assertIn(f["qid"], PURGED_QIDS)
+                continue
+            self.assertFalse(lo <= row[0] <= hi, f["qid"])
 
     def test_dropped_question_field_targets(self):
         # v20261215.4：同卷同材料组 5658330 的统计表题图，回填给同组缺材料的 4 题
@@ -218,19 +237,23 @@ class BankAfterFixTest(unittest.TestCase):
             "5658332": {"module": "资料分析", "category": "其他", "material_ref": "", "answer": "A", "material": TABLE_IMG},
             "2136892": {"category": "科技常识", "kadian": "科技常识"},
         }
+        gone = []
         for qid, fields in exp.items():
-            row = dict(self.con.execute("SELECT * FROM questions WHERE qid=?", (qid,)).fetchone())
+            got = self.con.execute("SELECT * FROM questions WHERE qid=?", (qid,)).fetchone()
+            if got is None:
+                gone.append(qid)
+                continue
+            row = dict(got)
             for k, v in fields.items():
                 self.assertEqual(row[k], v, "%s.%s" % (qid, k))
             self.assertEqual(row["doubt"], "", qid)   # 丢弃题未被打上疑点标记
+        # 5658328/5658329/5658331/5658332 是无材料的资料分析散题，2026-12-20 已随清理删除
+        self.assertEqual(sorted(gone), ["5658328", "5658329", "5658331", "5658332"])
         # 2261989 归类后考点与同型题（2262059/2262061）一致
         self.assertEqual(
             self.con.execute("SELECT kadian FROM questions WHERE qid='2261989'").fetchone()[0],
             self.con.execute("SELECT kadian FROM questions WHERE qid='2262059'").fetchone()[0])
-        # F7 同组（5658328/5658329/5658331/5658332）kadian 统一
-        kads = {r[0] for r in self.con.execute(
-            "SELECT kadian FROM questions WHERE qid IN ('5658328','5658329','5658331','5658332')")}
-        self.assertEqual(kads, {"其他 / 环比读数比较计数（各周五库存与上一周五比较）"})
+        # F7 同组（5658328/5658329/5658331/5658332）已随资料分析清理删除，不再留库
         # 共用同一悬空 material_ref 的 10 道无关数量题未被波及
         self.assertEqual(self.con.execute(
             "SELECT COUNT(*) FROM questions WHERE material_ref='Mba5909f510f6ed'").fetchone()[0], 10)
@@ -250,7 +273,11 @@ class BankAfterFixTest(unittest.TestCase):
             "2423324": ["C项：火成岩被含盐溶液瓦解"],
         }
         for qid, needles in checks.items():
-            ana = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()[0]
+            row = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()
+            if row is None:
+                self.assertIn(qid, PURGED_QIDS)
+                continue
+            ana = row[0]
             for s in needles:
                 self.assertIn(s, ana, qid)
         # 2033334 笔记里的 58500 已订正为 55500
@@ -261,7 +288,11 @@ class BankAfterFixTest(unittest.TestCase):
         self.assertIn("55500", r["pitfalls"])
         # 公式图引用未被破坏：9 题解析仍保留全部 flag="tex" 引用
         for qid in ("827355", "12536434", "12882058", "2187853"):
-            ana = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()[0]
+            row = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()
+            if row is None:
+                self.assertIn(qid, PURGED_QIDS)
+                continue
+            ana = row[0]
             self.assertEqual(ana.count('flag="tex"'), ana.count("<img"), qid)
 
     def test_doubt_cleared_only_for_fixed_18(self):
@@ -269,14 +300,18 @@ class BankAfterFixTest(unittest.TestCase):
         self.assertEqual(len(CLEARED_DOUBT_QIDS), 18)
         self.assertEqual(len(set(CLEARED_DOUBT_QIDS)), 18)
         for qid in CLEARED_DOUBT_QIDS:
+            if qid in PURGED_CLEARED_QIDS:
+                self.assertIsNone(self.con.execute(
+                    "SELECT doubt FROM questions WHERE qid=?", (qid,)).fetchone(), qid)
+                continue
             self.assertEqual(self.con.execute(
                 "SELECT doubt FROM questions WHERE qid=?", (qid,)).fetchone()[0], "", qid)
         # F4 实修的 8 题也在清空集合内（doubt 描述的笔误已被修掉）
         for qid in F4_FIXED_QIDS:
             self.assertIn(qid, CLEARED_DOUBT_QIDS)
-        # 除这 18 题外无其它题被清 doubt：非空数 = 1577 - 18
+        # 除这 18 题外无其它题被清 doubt；2026-12-20 清理又删掉 179 道带疑点的资料分析题
         self.assertEqual(self.con.execute(
-            "SELECT COUNT(*) FROM questions WHERE IFNULL(doubt,'')<>''").fetchone()[0], 1559)
+            "SELECT COUNT(*) FROM questions WHERE IFNULL(doubt,'')<>''").fetchone()[0], 1380)
 
     def test_f4_guarded_text_fixes(self):
         checks = {
@@ -291,14 +326,22 @@ class BankAfterFixTest(unittest.TestCase):
                         ["现期量为2013年农作物的产量", "增长量11.5%"]),
         }
         for qid, (need, forbid) in checks.items():
-            ana = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()[0]
+            row = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()
+            if row is None:
+                self.assertIn(qid, PURGED_QIDS)
+                continue
+            ana = row[0]
             for x in need:
                 self.assertIn(x, ana, qid)
             for x in forbid:
                 self.assertNotIn(x, ana, "%s 仍残留 %r" % (qid, x))
         # 护栏：公式图引用/标签完整（<img> 数 == flag="tex" 数，尖括号配对没被改坏）
         for qid in F4_FIXED_QIDS:
-            ana = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()[0]
+            row = self.con.execute("SELECT analysis FROM questions WHERE qid=?", (qid,)).fetchone()
+            if row is None:
+                self.assertIn(qid, PURGED_QIDS)
+                continue
+            ana = row[0]
             self.assertEqual(ana.count("<img"), ana.count('flag="tex"'), qid)
             self.assertEqual(ana.count("<"), ana.count(">"), qid)
 
@@ -533,10 +576,19 @@ class CsvDeliverableTest(unittest.TestCase):
         self.assertEqual(len(csv_qids), len(set(csv_qids)))
         db_qids = {str(r[0]) for r in self.con.execute(
             "SELECT qid FROM questions WHERE IFNULL(doubt,'')<>''")}
-        # 库里 doubt 非空 1559；CSV 留档 1577 = 1559 + 已清空 doubt 的 18 道已修正题
-        self.assertEqual(len(db_qids), 1559)
-        self.assertEqual(set(csv_qids), db_qids | set(CLEARED_DOUBT_QIDS))
+        # CSV 仍按复核时 1577 行留档；2026-12-20 资料分析清理删掉其中 182 题
+        # （179 道 doubt<>'' + 3 道已清空 doubt 的旧修复题），库内 doubt<>'' 剩 1380。
+        self.assertEqual(len(db_qids), 1380)
+        # 从 CSV 中消失但仍可能在库外的：179 道被删的带疑点题 + 18 道旧已清空题
+        gone = set(csv_qids) - set(db_qids)
+        self.assertEqual(len(gone - set(CLEARED_DOUBT_QIDS)), 179)
+        self.assertEqual(set(csv_qids) - (gone - set(CLEARED_DOUBT_QIDS)),
+                         db_qids | set(CLEARED_DOUBT_QIDS))
         self.assertFalse(db_qids & set(CLEARED_DOUBT_QIDS))
+        # 3 道已清空 doubt 的旧修复题已随清理从库中删除
+        all_qids = {str(r[0]) for r in self.con.execute("SELECT qid FROM questions")}
+        for qid in PURGED_CLEARED_QIDS:
+            self.assertNotIn(qid, all_qids, qid)
 
     def test_verdict_tally(self):
         got = {}

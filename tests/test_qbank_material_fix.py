@@ -391,14 +391,18 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         # 2026-12-20 导入《四海公考 · 资料分析600题（2026）》600 题：全部带材料图且模块为资料分析
         # （恒显示）→ with_material 7446→8046、shown_rule 4502→5102、shown_final 4812→5412，
         # hidden_rule 2944 / review 310 / hidden_final 2634 / ziliao_no_material 13 不变。
+        # 2026-12-20 二次清理（删资料分析非五题组 740 题 + 无材料散题 181 题，共 921 题）：
+        # 其中带材料 908 题全部为资料分析恒显示 → with_material 8046→7138、shown_rule 5102→4194、
+        # shown_final 5412→4504；hidden_rule 2944 / review 310 / hidden_final 2634 不变；
+        # 无材料的资料分析散题清零 → ziliao_no_material 13→0（原 13 道疑似材料题被删）。
         c = self.counts
-        self.assertEqual(c["with_material"], 8046)
-        self.assertEqual(c["shown_rule"], 5102)
+        self.assertEqual(c["with_material"], 7138)
+        self.assertEqual(c["shown_rule"], 4194)
         self.assertEqual(c["hidden_rule"], 2944)
         self.assertEqual(c["review"], 310)
         self.assertEqual(c["hidden_final"], 2634)
-        self.assertEqual(c["shown_final"], 5412)
-        self.assertEqual(c["ziliao_no_material"], 13)
+        self.assertEqual(c["shown_final"], 4504)
+        self.assertEqual(c["ziliao_no_material"], 0)
 
     def test_review_by_module(self):
         self.assertEqual(self.counts["by_module"], {
@@ -461,7 +465,8 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         pat = self.ns["_LEAK_CALLOUT"]
         hits = sum(1 for r in self.con.execute("SELECT material FROM questions WHERE IFNULL(material,'')<>''")
                    if pat.search(r["material"]))
-        self.assertEqual(hits, 190)
+        # 2026-12-20 资料分析清理（删 921 题，其中 39 道材料的疑点块命中）→ 151
+        self.assertEqual(hits, 151)
 
     def test_material_hidden_flag_distribution(self):
         """全库 28287 题：material_hidden=1 只落在「本来有材料、被规则隐藏」的 2634 题上。
@@ -492,9 +497,10 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
             else:
                 flag0_without_material += 1
         self.assertEqual(bad, [])
+        # 2026-12-20 资料分析清理：删掉 908 道带材料恒显示题 + 13 道无材料题 → 4504 / 20828
         self.assertEqual(flag1, 2634)
-        self.assertEqual(flag0_with_material, 5412)
-        self.assertEqual(flag0_without_material, 28887 - 2634 - 5412)
+        self.assertEqual(flag0_with_material, 4504)
+        self.assertEqual(flag0_without_material, 27966 - 2634 - 4504)
 
 
 class OptionBodyDedupTest(unittest.TestCase):
@@ -555,7 +561,7 @@ class FrontendVersionSyncTest(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         js = APP_JS.read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261220c")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261220d")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
         self.assertIn("const APP_VER = '%s';" % meta, js)
 

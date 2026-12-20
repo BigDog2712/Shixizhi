@@ -32,7 +32,7 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261220c"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261220d"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
 SEQ_ROUTE = "/api/stats/module-trend-seq"
@@ -183,7 +183,7 @@ class TrendStaticContractTest(unittest.TestCase):
         # 公告与 CHANGELOG 首段一致；历史构建的趋势说明也保留在日志里
         changelog = CHANGELOG_MD.read_text(encoding="utf-8")
         self.assertIn(notes.strip(), changelog, "CHANGELOG 必须收录与 APP_RELEASE_NOTES 一致的公告原文")
-        self.assertIn("shixizhi-1.0.0-preview.20261220c", changelog)
+        self.assertIn("shixizhi-1.0.0-preview.20261220d", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261220a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218b", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218a", changelog)
