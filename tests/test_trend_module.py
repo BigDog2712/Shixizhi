@@ -11,6 +11,8 @@
     新账号 / 坏 token / n=Σcounts、c=Σhits、hits<=counts）；
   - 前端纯函数（唯一舍入 trendPct / 切片与补零 / 范围解析 / 分桶加权 / 排行 / 近 7 天 / 校验 / 文案 /
     固定 Y 轴几何 / 圆点与悬浮 / 平滑路径夹取 / 偏好记忆）用 node 直接跑（没有 node 时 skip 该组）。
+  - 按题粒度（/api/stats/module-trend-seq + 前端按题分桶）：同一窗口下逐模块 len(seq) == n、Σok == c；
+    前端 trendSeqValid / trendQBuckets / 提示与读屏文案 / sr 表 / 绘图 / 偏好键 / 模板接线同样用 node 跑。
 """
 import ast
 import datetime
@@ -30,9 +32,10 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261220a"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261220c"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
+SEQ_ROUTE = "/api/stats/module-trend-seq"
 TODAY = "2026-12-17"
 DATES = [(datetime.date(2026, 12, 17) - datetime.timedelta(days=29 - i)).isoformat() for i in range(30)]
 FIRST = "2026-11-10"       # 夹具里最早的有效首答日（11-01 的无效空选项行不算）
@@ -123,11 +126,41 @@ class TrendStaticContractTest(unittest.TestCase):
 
     def test_viewas_allowlist_contains_route(self):
         self.assertIn(ROUTE, _allowlist())
+        self.assertIn(SEQ_ROUTE, _allowlist(), "按题序列接口与 module-trend 同样受代看只读白名单管控")
+
+    def test_seq_route_is_standalone_branch(self):
+        api = _api_func()
+        route = _path_if(api, SEQ_ROUTE)
+        self.assertIsNotNone(route, "api() 顶层没有 /api/stats/module-trend-seq 分支")
+        stats = _path_if(api, "/api/stats")
+        self.assertIsNotNone(stats)
+        self.assertNotIn(SEQ_ROUTE, ast.dump(stats), "/api/stats 分支里不该出现按题序列接口路径")
+        trend = _path_if(api, ROUTE)
+        self.assertNotIn(id(route), {id(n) for n in ast.walk(trend)}, "两个趋势接口必须是各自独立的分支")
+        dumped = ast.dump(route)
+        self.assertIn("id='need_uid'", dumped, "必须走 need_uid(token) 鉴权")
+        self.assertIn("id='today'", dumped, "日期基准必须用 server.today()")
+        self.assertNotIn("date('now')", dumped)
+        self.assertNotIn('date("now")', dumped)
+        self.assertNotIn("g('days')", dumped, "按题序列不接 days 窗口参数")
+        self.assertIn("3659", dumped, "同样有 3660 天保护")
+        self.assertIn("TREND_SEQ_MAX", {n.id for n in ast.walk(route) if isinstance(n, ast.Name)})
+        sql = " ".join(n.value for n in ast.walk(route) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+        for keep in ("ROW_NUMBER() OVER (PARTITION BY it.qid",
+                     "ORDER BY IFNULL(it.graded_at, gp.started), it.gid",
+                     "IFNULL(gp.mode, '') NOT IN ('review','exam')",
+                     "UNION ALL", "LEFT JOIN qdb.questions",
+                     "UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer))",
+                     "COALESCE(NULLIF(it.answered_at,''), it.graded_at)",
+                     "ORDER BY a.ts, a.gat, a.gid, a.qid, a.ok"):
+            self.assertIn(keep, sql, "按题序列必须复用 module-trend 的首答 / 模考口径")
+        self.assertNotIn("BETWEEN ? AND ?", sql)
 
     def test_trend_modules_constant_and_order(self):
         got = _module_constant("TREND_MODULES")
         self.assertEqual(got, TREND_MODULES)
         self.assertEqual(len(got), 6)
+        self.assertEqual(_module_constant("TREND_SEQ_MAX"), 50000)
 
     def test_release_notes_describe_current_build(self):
         notes = _release_notes()
@@ -138,23 +171,24 @@ class TrendStaticContractTest(unittest.TestCase):
         for ln in body:
             self.assertTrue(ln.startswith(("新增：", "优化：", "修复：")),
                             "正文每行必须以新增 / 优化 / 修复开头：%r" % ln[:12])
+        self.assertTrue(any(ln.startswith("新增：") for ln in body), "本次新增的按题粒度必须用「新增：」说明")
         self.assertTrue(any(ln.startswith("优化：") for ln in body), "本次改动必须用「优化：」说明")
-        self.assertTrue(any(ln.startswith("修复：") for ln in body), "本次改动必须用「修复：」说明")
-        self.assertTrue(any("复习答对" in ln and "到期日" in ln for ln in body))
-        self.assertTrue(any("四档掌握程度" in ln and "区分" in ln for ln in body))
-        self.assertTrue(any("篇章阅读" in ln and "原文" in ln for ln in body))
-        self.assertTrue(any("《流浪地球》" in ln for ln in body))
+        self.assertTrue(any("按题" in ln and "10 / 15 / 20 / 30" in ln and "5–100" in ln for ln in body),
+                        "公告要写清预设 10 / 15 / 20 / 30 与自定义 5–100")
+        self.assertTrue(any("正确率" in ln and "加权" in ln for ln in body))
+        self.assertTrue(any("题号区间" in ln for ln in body))
         self.assertEqual(tail, "刷新页面即可生效。")
-        self.assertNotIn("server.py", notes)
-        self.assertNotIn("app.js", notes)
-        self.assertNotIn("style.css", notes)
+        for leaked in ("server.py", "app.js", "style.css", "module-trend", "SQL", "ROW_NUMBER"):
+            self.assertNotIn(leaked, notes, "公告只写用户可感知的变化")
         # 公告与 CHANGELOG 首段一致；历史构建的趋势说明也保留在日志里
         changelog = CHANGELOG_MD.read_text(encoding="utf-8")
         self.assertIn(notes.strip(), changelog, "CHANGELOG 必须收录与 APP_RELEASE_NOTES 一致的公告原文")
+        self.assertIn("shixizhi-1.0.0-preview.20261220c", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261220a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218b", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261217h", changelog)
+        self.assertIn("## re1.3.2 — 2026-12-20", changelog)
 
     def test_versions_aligned(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
@@ -217,6 +251,49 @@ class TrendStaticContractTest(unittest.TestCase):
         self.assertNotIn("?days=30", js)
         self.assertNotIn("TREND_DAYS", js)
         self.assertNotIn("TREND_GRAN_NAME", js)
+
+    def test_q_granularity_wiring(self):
+        """按题粒度：常量 / 偏好键 / 模板骨架 / 懒加载接线（序列接口只在需要时请求一次）。"""
+        js = APP_JS.read_text(encoding="utf-8")
+        for keep in ("const TREND_SEQ_API = '/api/stats/module-trend-seq';",
+                     "const TREND_QN_KEY = 'kg_trend_qn';",
+                     "const TREND_QN_DEFAULT = 20;",
+                     "const TREND_QN_MIN = 5;",
+                     "const TREND_QN_MAX = 100;",
+                     "const TREND_SEQ_MAX = 50000;"):
+            self.assertIn(keep, js)
+        for part in ('data-gran="q">按题</button>',
+                     'id="viz-q-opts" hidden',
+                     'class="seg seg-sm" role="group" aria-label="每几题一组" id="viz-q-presets"',
+                     'data-q="10">10 题</button>',
+                     'data-q="15">15 题</button>',
+                     'data-q="20">20 题</button>',
+                     'data-q="30">30 题</button>',
+                     'id="viz-q-n" min="5" max="100" step="1"',
+                     '自定义 每 ',
+                     '题一组</label>',
+                     '<span class="tr-opt-hint">5–100 题</span>',
+                     '正在加载按题分组数据…',
+                     "'按题分组：每 ' + S.qn + ' 题一组，共 ' + chartCount() + ' 个图点。'"):
+            self.assertIn(part, js)
+        # 「按题」排在 7 天之后、自定义之前
+        at7 = js.index('data-gran="7">7 天</button>')
+        atq = js.index('data-gran="q">按题</button>')
+        atc = js.index('data-gran="custom">自定义</button>')
+        self.assertLess(at7, atq)
+        self.assertLess(atq, atc)
+        # 序列接口只在一处请求（懒加载）；主数据仍只来自 /api/stats/module-trend
+        self.assertEqual(js.count("API(TREND_SEQ_API)"), 1, "序列接口只能懒加载一次")
+        self.assertIn("const trendRequest = API(TREND_API).then(data => ({ data }), error => ({ error }));", js)
+        self.assertNotIn("trendRequest = API(TREND_SEQ_API)", js, "初始加载不得直接请求按题序列")
+        self.assertIn("function loadSeq() {", js)
+        self.assertIn("if (needSeq()) { loadSeq(); return; }", js, "切到按题且无缓存时才触发懒加载")
+        self.assertIn("if (needSeq()) { loadSeq(); return; }      // 按题粒度", js)
+        # 失败重试：主数据在时不重拉主数据
+        self.assertIn("function retry() {", js)
+        self.assertIn("else if (needSeq()) loadSeq();", js)
+        self.assertIn("if (err.status === 401 || err.viewasExpired) return;", js)
+        self.assertIn("if (!root.isConnected) return;", js)
 
     def test_css_contract(self):
         css = APP_CSS.read_text(encoding="utf-8")
@@ -504,12 +581,202 @@ class TrendQuerySemanticsTest(unittest.TestCase):
             self.run_route(token="bad")
 
 
+class TrendSeqQueryTest(unittest.TestCase):
+    """按题序列接口（/api/stats/module-trend-seq）：同一夹具下与 module-trend 同窗口同口径，
+    只是输出每题 [dayIndex, ok]。"""
+
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(SCHEMA_SQL)
+        for i in range(2, 11):
+            qid = "qS%d" % i
+            self.con.execute("INSERT INTO qdb.questions VALUES(?,?)", (qid, "常识判断"))
+            self.con.execute("INSERT INTO practice_items VALUES(?,?,?,?,?,?,?)",
+                             ("g1", qid, "B", "A", "2026-12-02T09:%02d:00" % i, None, 0))
+
+    def tearDown(self):
+        self.con.close()
+
+    def run_route(self, route=SEQ_ROUTE, token="good", today=TODAY, seq_max=None):
+        node = _path_if(_api_func(), route)
+        self.assertIsNotNone(node, "api() 顶层没有 %s 分支" % route)
+        args = ast.parse("def _f():\n    pass\n").body[0].args
+        fn = ast.FunctionDef(name="_route", args=args, body=[node], decorator_list=[])
+        module = ast.Module(body=[fn], type_ignores=[])
+        ast.fix_missing_locations(module)
+
+        sent = {}
+
+        class FakeSelf:
+            def _send(self, status, payload):
+                sent["status"] = status
+                sent["payload"] = payload
+                return status, payload
+
+        def need_uid(tok):
+            if tok == "good":
+                return "u1"
+            if tok == "empty":
+                return "u9"
+            raise _Unauthorized()
+
+        def q_all(sql, params=()):
+            sent["sql"] = sql
+            sent["params"] = tuple(params)
+            return [dict(r) for r in self.con.execute(sql, params).fetchall()]
+
+        ns = {
+            "datetime": datetime,
+            "today": lambda: today,
+            "need_uid": need_uid,
+            "TREND_MODULES": _module_constant("TREND_MODULES"),
+            "TREND_SEQ_MAX": _module_constant("TREND_SEQ_MAX") if seq_max is None else seq_max,
+            "q_all": q_all,
+            "self": FakeSelf(),
+            "path": route,
+            "g": lambda k: {"token": token}.get(k),
+            "Unauthorized": _Unauthorized,
+        }
+        exec(compile(module, str(SERVER_PY), "exec"), ns)
+        ns["_route"]()
+        return sent
+
+    def seq(self, **kw):
+        return self.run_route(**kw)["payload"]
+
+    def trend(self, **kw):
+        return self.run_route(route=ROUTE, **kw)["payload"]
+
+    # ---- 形状与窗口
+    def test_shape_and_window_match_module_trend(self):
+        sent = self.run_route()
+        self.assertEqual(sent["status"], 200)
+        p = sent["payload"]
+        self.assertEqual(set(p.keys()), {"from", "to", "dates", "modules", "excluded"})
+        self.assertEqual(p["from"], FIRST, "窗口起点与 module-trend 同为最早有效作答日")
+        self.assertEqual(p["to"], TODAY)
+        self.assertEqual(p["dates"], ALL_DATES)
+        self.assertEqual([m["m"] for m in p["modules"]], list(TREND_MODULES))
+        for m in p["modules"]:
+            self.assertEqual(set(m.keys()), {"m", "seq"}, "只返回模块名与题序，不得夹带 acc / total")
+            for pair in m["seq"]:
+                self.assertEqual(len(pair), 2)
+                self.assertIsInstance(pair[0], int)
+                self.assertTrue(0 <= pair[0] < len(ALL_DATES), "dayIndex 必须落在 dates 下标内")
+                self.assertIn(pair[1], (0, 1), "ok 只能是 0 / 1 的整数")
+                self.assertNotIsInstance(pair[1], bool)
+            idxs = [pair[0] for pair in m["seq"]]
+            self.assertEqual(idxs, sorted(idxs), "同模块按天非降序（作答时间升序）")
+        self.assertEqual(sent["params"], ("u1", "u1"), "只按 uid 查两次，不带日期窗口参数")
+
+    def test_seq_totals_match_module_trend(self):
+        """同窗口下逐模块 len(seq) == n、Σok == c。"""
+        p, t = self.seq(), self.trend()
+        self.assertEqual((p["from"], p["to"], p["dates"]), (t["from"], t["to"], t["dates"]))
+        for got, want in zip(p["modules"], t["modules"]):
+            self.assertEqual(got["m"], want["m"])
+            self.assertEqual(len(got["seq"]), want["n"], "%s 的题序条数必须等于已判分题数" % want["m"])
+            self.assertEqual(sum(x[1] for x in got["seq"]), want["c"], "%s 的答对数必须等于 hits 合计" % want["m"])
+        by = {m["m"]: len(m["seq"]) for m in p["modules"]}
+        self.assertEqual(by, {"判断推理": 6, "言语理解与表达": 4, "数量关系": 2,
+                              "资料分析": 0, "常识判断": 10, "政治理论": 0})
+
+    # ---- 口径
+    def test_first_answer_dedup_and_exam_rows(self):
+        p = self.seq()
+        by = {m["m"]: m["seq"] for m in p["modules"]}
+        at = ALL_DATES.index
+        self.assertEqual(by["判断推理"], [
+            [at("2026-11-10"), 1],      # qA 首答（12-10 的重做不计）
+            [at("2026-11-17"), 1],      # qB
+            [at("2026-11-18"), 1],      # qM（module 带空格 → TRIM 后归判断推理）
+            [at("2026-12-05"), 1],      # qA2 首答（11-01 / 11-10 两次空选项无效）
+            [at("2026-12-08"), 1],      # qT 同日同题按 gid 破平，只认 g1
+            [at("2026-12-12"), 0],      # qMn（mode 为 NULL 的组按普通练习计）
+        ], "首答只认全历史最早一次有效作答；dropped / 未判分 / 空选项不进序列")
+        self.assertEqual(by["言语理解与表达"], [
+            [at("2026-12-01"), 1],      # 模考 qD 按 answered_at 归日
+            [at("2026-12-02"), 0],      # 模考 qE answered_at 空 → 退回 graded_at
+            [at("2026-12-03"), 0],      # 模考 qD 同题再答（不去重）
+            [at("2026-12-03"), 0],      # 普通练习 qF
+        ], "模考不去重、按 answered_at 归日；空 choice / 空 answer 不进序列")
+        self.assertEqual(by["数量关系"], [[at("2026-12-04"), 0], [at("2026-12-04"), 0]], "全错是 0 的有效样本")
+        self.assertEqual(by["常识判断"][0], [at("2026-12-01"), 1])
+        self.assertEqual(by["常识判断"][1:], [[at("2026-12-02"), 0]] * 9)
+        self.assertEqual(by["资料分析"], [], "无作答模块返回空序列")
+        self.assertEqual(by["政治理论"], [], "复习组不进趋势口径")
+
+    def test_module_trim_and_excluded(self):
+        p = self.seq()
+        by = {m["m"]: m["seq"] for m in p["modules"]}
+        self.assertIn([ALL_DATES.index("2026-11-18"), 1], by["判断推理"])
+        # qG 缺题 + qH 空模块 + qI 六名之外 + qJ 纯空格 = 4 条不进序列，只计入 excluded
+        self.assertEqual(p["excluded"], 4)
+        self.assertEqual(sum(len(m["seq"]) for m in p["modules"]), 6 + 4 + 2 + 0 + 10 + 0)
+
+    def test_seq_order_is_stable_within_same_day(self):
+        """同一天内按作答时间升序；同题同日多次只取最早一次首答。"""
+        self.con.execute("INSERT INTO qdb.questions VALUES(?,?)", ("qS11", "常识判断"))
+        for graded in ("2026-12-02T08:00:00", "2026-12-02T07:00:00"):
+            self.con.execute("INSERT INTO practice_items VALUES(?,?,?,?,?,?,?)",
+                             ("g1", "qS11", "A", "A", graded, None, 0))
+        seq = {m["m"]: m["seq"] for m in self.seq()["modules"]}["常识判断"]
+        d1, d2 = ALL_DATES.index("2026-12-01"), ALL_DATES.index("2026-12-02")
+        self.assertEqual(seq[0], [d1, 1], "12-01 的 qS1 排在最前")
+        self.assertEqual(seq[1], [d2, 1], "同日按作答时间升序：07:00 的 qS11 首答排在同日最前")
+        self.assertEqual(seq[2:], [[d2, 0]] * 9, "其余 9 题按 graded_at 升序")
+        self.assertEqual(len(seq), 11, "qS11 同一题的第二次作答不得重复计")
+
+    def test_future_dates_clamped_to_today(self):
+        self.con.execute("INSERT INTO qdb.questions VALUES(?,?)", ("qF2", "资料分析"))
+        self.con.execute("INSERT INTO practice_groups VALUES(?,?,?,?)",
+                         ("g8", "u1", "exam", "2026-12-20T09:00:00"))
+        self.con.execute("INSERT INTO practice_items VALUES(?,?,?,?,?,?,?)",
+                         ("g8", "qF2", "B", "A", "2026-12-25T10:00:00", "2026-12-25T09:50:00", 0))
+        p = self.seq()
+        self.assertEqual(p["to"], TODAY)
+        self.assertEqual(p["dates"][-1], TODAY)
+        zl = {m["m"]: m["seq"] for m in p["modules"]}["资料分析"]
+        self.assertEqual(zl, [[len(ALL_DATES) - 1, 0]], "未来日期夹回今天")
+
+    def test_empty_account_and_bad_token(self):
+        p = self.seq(token="empty")
+        self.assertEqual(p["from"], TODAY)
+        self.assertEqual(p["to"], TODAY)
+        self.assertEqual(p["dates"], [TODAY])
+        self.assertEqual([m["m"] for m in p["modules"]], list(TREND_MODULES))
+        for m in p["modules"]:
+            self.assertEqual(m["seq"], [])
+        self.assertEqual(p["excluded"], 0)
+        with self.assertRaises(_Unauthorized):
+            self.run_route(token="bad")
+
+    def test_seq_max_keeps_latest(self):
+        """超过 TREND_SEQ_MAX 时只保留最近的作答（不改变窗口、不产生脏数据）。"""
+        p = self.seq(seq_max=2)
+        jl = {m["m"]: m["seq"] for m in p["modules"]}["判断推理"]
+        at = ALL_DATES.index
+        self.assertEqual(jl, [[at("2026-12-08"), 1], [at("2026-12-12"), 0]], "超长截断保留最新的一段")
+
+    def test_days_param_ignored(self):
+        """按题接口同样不接受 days 窗口参数（与 module-trend 一致）：只读 token。"""
+        route = _path_if(_api_func(), SEQ_ROUTE)
+        reads = [n for n in ast.walk(route) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Name) and n.func.id == "g"]
+        self.assertEqual(len(reads), 1, "整个分支只读一次请求参数")
+        self.assertEqual([a.value for a in reads[0].args if isinstance(a, ast.Constant)], ["token"])
+
+
 # --------------------------------------------------------------------------- c) 前端纯函数
 FUNCS = [
     "isoMD", "trendPct", "trendDateList", "trendSlice", "trendRangeBounds", "trendBuckets",
     "trendTipTitle", "trendSpokenDate", "trendReadRange", "trendSaveRange", "trendReadDate",
     "trendSaveDate", "trendReadGranMode", "trendSaveGranMode", "trendReadGranN", "trendSaveGranN",
+    "trendNormQn", "trendReadQn", "trendSaveQn",
     "trendGranDays", "trendRank", "trendRecent", "trendValid", "trendMods", "trendCatClass",
+    "trendSeqValid", "trendSeqMods", "trendQBuckets", "trendQBucketsFor", "trendQLabel",
+    "trendQTipTitle", "trendQLiveHead", "trendQTableHtml",
     "trendPlaceTip", "trendTipHtml", "trendLiveText", "trendSummary", "trendTableHtml",
     "trendSmoothPath", "trendFrameSvg", "trendDrawSvg",
 ]
@@ -543,6 +810,11 @@ const TREND_GRAN_KEY = 'kg_trend_gran';
 const TREND_GRAN_N_KEY = 'kg_trend_gran_n';
 const TREND_GRAN_MIN = 2;
 const TREND_GRAN_MAX = 31;
+const TREND_QN_KEY = 'kg_trend_qn';
+const TREND_QN_DEFAULT = 20;
+const TREND_QN_MIN = 5;
+const TREND_QN_MAX = 100;
+const TREND_SEQ_MAX = 50000;
 const TREND_MOD_NAMES = ['判断推理', '言语理解与表达', '数量关系', '资料分析', '常识判断', '政治理论'];
 const TREND_PL = 38;
 const TREND_DOT_MAX = 45;
@@ -844,6 +1116,109 @@ OUT.prefs = { p0, rMonth, rCustom, rBad, rDates, g3v, g7v, gcv, gBad, n3, n99, n
 OUT.granDays = [trendGranDays('custom', 3), trendGranDays('custom', 99), trendGranDays('custom', 1),
                 trendGranDays('3', 5), trendGranDays('1', 7), trendGranDays('custom', 'abc')];
 OUT.cat = [trendCatClass(0), trendCatClass(5), trendCatClass(6)];
+
+// ---- 按题粒度（/api/stats/module-trend-seq + 本地按题分桶）
+// 题序夹具与 DEFS 同源：每题 [dayIdx, ok]，按天非降序
+const SEQ_DEFS = [
+  dates.map((_, i) => [i, i === 0 ? 0 : 1]),
+  (() => {
+    const a = [];
+    dates.forEach((_, i) => {
+      if (i < 3) return;
+      for (let k = 0; k < 3; k++) a.push([i, (i % 3 === 0 && k === 0) ? 0 : 1]);
+    });
+    return a;
+  })(),
+  [[10, 1], [10, 0]],
+  [],
+  (() => { const a = [[13, 1]]; for (let k = 0; k < 9; k++) a.push([14, 0]); return a; })(),
+  (() => { const a = []; dates.forEach((_, i) => { a.push([i, 0]); a.push([i, 0]); }); return a; })(),
+];
+const SEQ_MODS = TREND_MOD_NAMES.map((m, i) => ({ m, seq: SEQ_DEFS[i] }));
+const SEQ_DATA = () => ({
+  from: dates[0], to: dates[29], dates: dates.slice(),
+  modules: SEQ_MODS.map(x => ({ m: x.m, seq: x.seq.map(p => p.slice()) })),
+  excluded: 4,
+});
+OUT.seqTotals = SEQ_MODS.map(x => [x.seq.length, x.seq.reduce((acc, p) => acc + p[1], 0)]);
+
+const smut = fn => { const d = SEQ_DATA(); fn(d); return trendSeqValid(d); };
+OUT.seqValid = [
+  trendSeqValid(SEQ_DATA()),                                                       // 0 合法
+  trendSeqValid(null),                                                             // 1
+  trendSeqValid(DATA()),                                                           // 2 主数据形状（没有 seq）
+  smut(d => { d.modules.reverse(); }),                                             // 3 六模块顺序错
+  smut(d => { d.modules[0].seq[0] = [0, 2]; }),                                    // 4 ok 不是 0/1
+  smut(d => { d.modules[0].seq[1] = [5, 1]; }),                                    // 5 同模块 dayIdx 倒序
+  smut(d => { d.modules[0].seq[0] = [30, 0]; }),                                   // 6 dayIdx 越界
+  smut(d => { d.modules[0].seq[0] = [0, '1']; }),                                  // 7 ok 是字符串
+  smut(d => { d.modules[0].seq[0] = [0.5, 1]; }),                                  // 8 dayIdx 非整数
+  smut(d => { d.modules[0].seq = [null]; }),                                       // 9 seq 元素不是 [d, ok]
+  smut(d => { d.modules.forEach(x => { x.seq = []; }); }),                         // 10 全空序列合法（新账号）
+  smut(d => { d.modules.pop(); }),                                                 // 11 少于 6 个模块
+  smut(d => { d.excluded = 1.5; }),                                                // 12 excluded 非整数
+  (() => { const d = SEQ_DATA(); d.modules[3].seq = Array.from({ length: 50001 }, () => [0, 0]); return trendSeqValid(d); })(), // 13 超上限
+  smut(d => { d.dates[29] = d.dates[28]; d.to = d.dates[29]; }),                    // 14 末两日重复（不连续）
+];
+const shortSeq = SEQ_DATA(); shortSeq.modules[0].seq.shift();
+OUT.seqValidShort = trendSeqValid(shortSeq);      // 不与主数据总数强制相等 → 仍合法
+OUT.seqMods = (() => {
+  const d = SEQ_DATA(); const n = trendSeqMods(d);
+  return [n[0].seq.length, n[0].seq[0].join(','), n[0].seq !== d.modules[0].seq,
+          n[0].seq[0] !== d.modules[0].seq[0], d.modules[0].seq.length];
+})();
+
+const qbs = trendQBuckets(SEQ_MODS, 0, 30, 20);
+OUT.qbLens = qbs.map(x => x.length);
+OUT.qbSums = qbs.map(list => [list.reduce((a, b) => a + b.c, 0), list.reduce((a, b) => a + b.n, 0)]);
+OUT.qb0 = qbs[0];
+OUT.qb1Last = qbs[1][4];
+OUT.qb2 = qbs[2][0];
+OUT.qb4 = qbs[4][0];
+OUT.qb5 = qbs[5].map(x => [x.q0, x.q1, x.c, x.n]);
+OUT.qbFilter = trendQBuckets(SEQ_MODS, 15, 5, 20).map(list => list.map(x => [x.q0, x.q1, x.a, x.b, x.days, x.c, x.n]));
+OUT.qbClamp = [
+  trendQBuckets(SEQ_MODS, 0, 30, 3)[0].map(x => x.n),
+  trendQBuckets(SEQ_MODS, 0, 30, 1)[0].map(x => x.n),
+  trendQBuckets(SEQ_MODS, 0, 30, 999)[1].map(x => x.n),
+  trendQBuckets(SEQ_MODS, 0, 30, 20.6)[0].map(x => x.n),
+  trendQBuckets(SEQ_MODS, 0, 30, 'abc')[0].map(x => x.n),
+];
+const qbf0 = trendQBucketsFor(qbs, 0);
+OUT.qbFor = qbf0.map(bk => [bk.label, bk.q0, bk.q1, bk.days, bk.a, bk.b, bk.vals[0], bk.vals[1]]);
+OUT.qbForEmpty = trendQBucketsFor(qbs, 3).length;
+OUT.qLabels = [trendQLabel(1, 20), trendQLabel(81, 81)];
+OUT.qTip = trendQTipTitle(qbs[0][0], dates);
+OUT.qTipSingle = trendQTipTitle(qbs[2][0], dates);
+OUT.qTipHtml = trendTipHtml(qbf0[0], 0, MODS[0].m, dates);
+OUT.qTipHtmlNull = trendTipHtml(qbf0[0], 1, MODS[1].m, dates);
+OUT.qLive = trendLiveText(qbf0[0], 0, MODS[0].m, dates);
+OUT.qLiveSingle = trendLiveText(trendQBucketsFor(qbs, 2)[0], 2, MODS[2].m, dates);
+OUT.qLiveNull = trendLiveText(qbf0[0], 3, MODS[3].m, dates);
+OUT.qTable = trendQTableHtml(qbs, MODS, '全部时间（11/18 – 12/17 · 30 天），', 20);
+OUT.qTableHuge = trendQTableHtml(TREND_MOD_NAMES.map(() => new Array(401).fill({ q0: 1, q1: 20, c: 1, n: 20 })),
+  MODS, 'X，', 20);
+
+// 按题模式的绘图（X 刻度 = 题号区间）
+OUT.qDraw = info(trendDrawSvg(qbf0, 0, { W: 1048, total: { c: 29, n: 30 }, summary: 'S' }));
+OUT.qDrawNarrow = info(trendDrawSvg(qbf0, 0, { W: 310, total: { c: 29, n: 30 }, summary: 'S' }));
+OUT.qDrawEmpty = info(trendDrawSvg(trendQBucketsFor(qbs, 3), 3, { W: 1048, total: { c: 0, n: 0 }, summary: 'S' }));
+
+// 按题题数偏好（kg_trend_qn）与归一
+_ls = {}; const qd = trendReadQn();
+_ls = { kg_trend_qn: '15' }; const q15 = trendReadQn();
+_ls = { kg_trend_qn: '3' }; const q3 = trendReadQn();
+_ls = { kg_trend_qn: '999' }; const qBig = trendReadQn();
+_ls = { kg_trend_qn: 'abc' }; const qBad = trendReadQn();
+_ls = { kg_trend_qn: '20.6' }; const qRound = trendReadQn();
+_ls = { kg_trend_qn: '' }; const qEmpty = trendReadQn();
+_ls = { kg_trend_gran: 'q' }; const gq = trendReadGranMode();
+_lsThrow = true; const qThrow = trendReadQn();
+_lsThrow = false;
+_ls = {}; trendSaveQn(30);
+OUT.qPrefs = { read: [qd, q15, q3, qBig, qBad, qRound, qEmpty], gran: gq, throwSale: qThrow, saved: _ls.kg_trend_qn };
+OUT.qnNorm = [trendNormQn(10), trendNormQn(3), trendNormQn(999), trendNormQn('25'),
+              trendNormQn('abc'), trendNormQn(20.6), trendNormQn(''), trendNormQn(-5)];
 
 process.stdout.write(JSON.stringify(OUT));
 """
@@ -1157,6 +1532,104 @@ class TrendFrontendPureTest(unittest.TestCase):
                                       "gran": "custom", "n": "4"})
         self.assertEqual(o["granDays"], [3, 31, 2, 3, 1, 5])
         self.assertEqual(o["cat"], ["viz-cat-1", "viz-cat-6", "viz-cat-1 viz-dash"])
+
+    # ---- 按题粒度（按题分桶 / 校验 / 文案 / sr 表 / 绘图 / 偏好）
+    def test_seq_valid_strict(self):
+        o = self.out
+        self.assertEqual(o["seqTotals"], o["totals"], "夹具题序与日粒度数据同源（len == n、Σok == c）")
+        self.assertEqual(o["seqValid"], [True, False, False, False, False, False, False, False,
+                                         False, False, True, False, False, False, False],
+                         "坏序列一律拒绝；全空序列（新账号）合法")
+        self.assertTrue(o["seqValidShort"], "不强制与主数据总数完全相等")
+        self.assertEqual(o["seqMods"], [30, "0,0", True, True, 30], "归一化返回副本、不改写响应")
+
+    def test_q_buckets_split_and_weighted(self):
+        o = self.out
+        self.assertEqual(o["qbLens"], [2, 5, 1, 0, 1, 3], "每 20 题一组：整除 / 有余数尾组 / 空模块")
+        self.assertEqual(o["qbSums"], [list(reversed(x)) for x in o["totals"]],
+                         "各组 (c, n) 求和必须等于整段 (c, n)")
+        self.assertEqual(o["qb0"], [
+            {"q0": 1, "q1": 20, "a": 0, "b": 19, "days": 20, "c": 19, "n": 20, "label": "1–20"},
+            {"q0": 21, "q1": 30, "a": 20, "b": 29, "days": 10, "c": 10, "n": 10, "label": "21–30"},
+        ])
+        self.assertEqual(o["qb1Last"], {"q0": 81, "q1": 81, "a": 29, "b": 29, "days": 1, "c": 1, "n": 1, "label": "81"},
+                         "最后一组不足 20 题也保留，单题组不写 1–1")
+        self.assertEqual(o["qb2"], {"q0": 1, "q1": 2, "a": 10, "b": 10, "days": 1, "c": 1, "n": 2, "label": "1–2"})
+        self.assertEqual(o["qb4"], {"q0": 1, "q1": 10, "a": 13, "b": 14, "days": 2, "c": 1, "n": 10, "label": "1–10"})
+        self.assertEqual(o["qb5"], [[1, 20, 0, 20], [21, 40, 0, 20], [41, 60, 0, 20]], "全 0% 仍按题分组")
+        # 范围过滤：切片 off=15 len=5 → 只保留窗口内（dayIdx 15..19），组序号从 1 重排
+        self.assertEqual(o["qbFilter"], [
+            [[1, 5, 0, 4, 5, 5, 5]],
+            [[1, 15, 0, 4, 5, 13, 15]],
+            [], [], [], [[1, 10, 0, 4, 5, 0, 10]],
+        ])
+        # 题数夹到 5..100 并取整（3 / 1 → 5，999 → 100，20.6 → 21，非法 → 默认 20）
+        self.assertEqual(o["qbClamp"], [
+            [5, 5, 5, 5, 5, 5], [5, 5, 5, 5, 5, 5], [81], [21, 9], [20, 10],
+        ])
+
+    def test_q_bucket_view_tooltip_and_live_text(self):
+        o = self.out
+        self.assertEqual(o["qbFor"][0], ["1–20", 1, 20, 20, 0, 19, {"c": 19, "n": 20}, None],
+                         "只填当前模块的 vals，其余为 null")
+        self.assertEqual([x[0] for x in o["qbFor"]], ["1–20", "21–30"])
+        self.assertEqual(o["qbForEmpty"], 0, "该模块无作答 → 空桶列表")
+        self.assertEqual(o["qLabels"], ["第 1–20 题", "第 81 题"])
+        self.assertEqual(o["qTip"], "第 1–20 题 · 11/18–12/7")
+        self.assertEqual(o["qTipSingle"], "第 1–2 题 · 11/28", "单日只写一次日期")
+        self.assertEqual(o["qTipHtml"],
+                         '<div class="tr-tip-h">第 1–20 题 · 11/18–12/7</div>'
+                         '<div class="tr-tip-v"><b>95%</b><span>19 / 20 题</span></div>')
+        self.assertEqual(o["qTipHtmlNull"],
+                         '<div class="tr-tip-h">第 1–20 题 · 11/18–12/7</div>'
+                         '<div class="tr-tip-empty">无作答</div>')
+        self.assertEqual(o["qLive"], "第 1 至 20 题（11月18日至12月7日）：判断推理正确率 95%（19/20 题）。")
+        self.assertEqual(o["qLiveSingle"], "第 1 至 2 题（11月28日）：数量关系正确率 50%（1/2 题）。")
+        self.assertEqual(o["qLiveNull"], "第 1 至 20 题（11月18日至12月7日）：资料分析无作答。")
+
+    def test_q_sr_table(self):
+        o = self.out
+        t = o["qTable"]
+        self.assertIn("<caption>全部时间（11/18 – 12/17 · 30 天），各模块正确率（首答口径；答对/已判分；"
+                      "每 20 题一组）</caption>", t)
+        self.assertEqual(t.count("<tr>"), 7, "表头 1 + 5 组 + 合计 1")
+        self.assertEqual(t.count('scope="row"'), 6)
+        for label in ("第 1–20 题", "第 21–40 题", "第 41–60 题", "第 61–80 题", "第 81 题", "合计"):
+            self.assertIn(">" + label + "<", t)
+        self.assertIn("<td>95%（19/20）</td>", t)
+        self.assertIn("<td>85%（17/20）</td>", t)
+        self.assertIn("<td>0%（0/20）</td>", t)
+        self.assertIn("<td>—</td>", t, "模块没有该组题 → —")
+        self.assertIn("<td>96.7%（29/30）</td>", t, "合计行 = 所选范围整体")
+        self.assertIn("<td>0%（0/60）</td>", t)
+        self.assertEqual(o["qTableHuge"], "", "超过 400 行不生成 sr 表")
+
+    def test_q_draw_uses_question_ticks(self):
+        o = self.out
+        d = o["qDraw"]
+        self.assertFalse(d["bad"])
+        self.assertEqual(d["dots"], 2)
+        self.assertEqual(d["lines"], 1)
+        self.assertEqual(d["areas"], 1)
+        self.assertEqual(d["avgL"], "均值 96.7%")
+        self.assertEqual(d["bubT"], "100%")
+        self.assertEqual(d["xlabels"], [["start", "1–20"], ["end", "21–30"]], "X 刻度 = 题号区间")
+        self.assertEqual(d["ticks"], o["frame"]["ticks"], "按题模式仍用同一副固定 0–100% 坐标轴")
+        self.assertEqual(o["qDrawNarrow"]["xlabels"], [["start", "1–20"], ["end", "21–30"]])
+        z = o["qDrawEmpty"]
+        self.assertTrue(z["empty"])
+        self.assertEqual(z["dots"], 0)
+        self.assertEqual(z["lines"], 0)
+        self.assertEqual(z["avgLine"], 0)
+
+    def test_q_preferences(self):
+        o = self.out
+        q = o["qPrefs"]
+        self.assertEqual(q["read"], [20, 15, 5, 100, 20, 21, 20], "默认每 20 题；夹 5..100 取整；非法回落默认")
+        self.assertEqual(q["gran"], "q", "kg_trend_gran 接受 'q'")
+        self.assertEqual(q["throwSale"], 20, "localStorage 抛错时回落默认题数")
+        self.assertEqual(q["saved"], "30")
+        self.assertEqual(o["qnNorm"], [10, 5, 100, 25, 20, 21, 5, 5])
 
 
 if __name__ == "__main__":

@@ -184,7 +184,8 @@ class ViewAsAuthorizationTest(unittest.TestCase):
                       "/api/accuracy/v2", "/api/browse", "/api/facets", "/api/question",
                       "/api/kadian", "/api/wrongbook/stats", "/api/practice/today",
                       "/api/practice/group", "/api/coach/live", "/api/heatmap", "/api/streak", "/api/weak",
-                      "/api/materials", "/api/doubts", "/api/search"):
+                      "/api/materials", "/api/doubts", "/api/search",
+                      "/api/stats/module-trend", "/api/stats/module-trend-seq"):
             with self.subTest(route=route):
                 self.assertIn(route, allowlist)
                 self.assertRegex(js, re.escape(route))

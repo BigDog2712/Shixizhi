@@ -3221,6 +3221,11 @@ html[data-theme="dark"] [data-palette-swatch="gray-3"]{--brand:oklch(72% 0.025 2
 .tr-opt input[type="date"]:focus-visible,.tr-opt input[type="number"]:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
 .tr-opt input[type="number"]{width:52px}
 .tr-opt-hint{color:var(--ink-3);font-size:.7rem;white-space:nowrap}
+/* 按题粒度：预设分段（.seg-sm 内嵌在选项行）+ 自定义题数（5–100，最多 3 位，略放宽输入框） */
+#viz-q-opts{gap:4px 8px}
+#viz-q-opts .seg.seg-sm{gap:2px}
+#viz-q-opts .seg-sm .seg-btn{min-width:40px;padding:4px 8px}
+#viz-q-opts input[type="number"]{width:56px}
 .tr-range{margin-left:auto;font-size:.75rem;color:var(--ink-2);font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:.01em}
 .tr-range b{font-weight:600;color:var(--ink)}
 

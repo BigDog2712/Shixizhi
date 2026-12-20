@@ -1024,6 +1024,7 @@ VIEWAS_READ_ALLOW = frozenset({
     "/api/search",
     "/api/stats",
     "/api/stats/module-trend",
+    "/api/stats/module-trend-seq",
     "/api/streak",
     "/api/study-time/stat",
     "/api/weak",
@@ -1914,8 +1915,10 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("优化：复习答对时按连对次数延长下次到期日，答错时缩短，但四档掌握程度仍按忘记 / 困难 / 一般 / 熟悉区分；\n"
-"修复：篇章阅读题（如 2020 北京乡镇《流浪地球》组）做题页重新显示原文，题干含「原文」「选文」「最后一段」或段号写在材料后段时不再误藏。\n"
+APP_RELEASE_NOTES = ("新增：总览「各模块正确率趋势」新增「按题」分组粒度，可按每 10 / 15 / 20 / 30 题或自定义 5–100 题一组查看各模块正确率走势，与全部时间 / 本月 / 自定义日期自由组合。\n"
+"新增：题库新增「四海公考 · 资料分析600题（2026）」，30 套共 600 题，每套 4 篇材料、每篇 5 题。\n"
+"优化：资料分析练习与模拟考试改为同一材料 5 题一组整组出题，材料练习只保留 5 题组并支持按题库筛选。\n"
+"优化：按题分组时正确率仍按每组题量加权，提示与读屏会同时报出该组题号区间和覆盖日期，排行、累计与近 7 天继续按所选时间范围统计。\n"
 "刷新页面即可生效。")
 
 
@@ -2749,6 +2752,71 @@ def build_where(module, category, kadian, exact_kadian=False):
     return (" AND " + " AND ".join(cond)) if cond else "", args
 
 
+# ============ 资料分析：同一材料 5 题一组（2026-12-20） ============
+# 真实资料分析是「一篇材料配 5 题」，练习与模考都应按整组抽题，不能把同一材料的 5 题拆散：
+#   · 材料练习池只列 5 题组（/api/materials）；
+#   · 学习页选资料分析（或直接选四海资料分析题库）时按组抽，返回 5 的倍数张卡片；
+#   · 模考资料分析配额按组凑（15 题=3 组、20 题=4 组），组内题序连续。
+ZLFX_MODULE = "资料分析"
+ZLFX_BANK_ID = "sihai-zlfx-600-2026"
+ZLFX_GROUP_SIZE = 5
+ZLFX_RANGE_SQL = ("q.module='资料分析' AND IFNULL(q.material_ref,'')<>'' "
+                  "AND IFNULL(q.material,'')<>''")
+
+
+def _is_zlfx_scope(module=None, bank=None):
+    return (ZLFX_MODULE in (module or "")) or ((bank or "").strip() == ZLFX_BANK_ID)
+
+
+_ZLFX_REF_RE = re.compile(r"zlfx-(\d{2})-(\d)")
+
+
+def _zlfx_group_title(ref):
+    """资料分析新题库材料组的显示名：zlfx-01-2 → 练习题01套 · 资料二（旧组返回空串）。"""
+    m = _ZLFX_REF_RE.fullmatch(str(ref or ""))
+    if not m:
+        return ""
+    idx = int(m.group(2))
+    return "练习题%s套 · 资料%s" % (m.group(1), "一二三四"[idx - 1] if 1 <= idx <= 4 else str(idx))
+
+
+def zlfx_pick_group_rows(uid, size, cond="", bank_clause="", exclude_qids=None,
+                         all_new=False, practice=True, extra_where="", cond_args=None):
+    """资料分析按「同一材料 5 题一组」抽题：返回按组连续、组内按 id 排好的题目行。
+
+    cond / bank_clause / extra_where 均以别名 q 拼在 WHERE 里；只有组内 5 题全部满足
+    过滤条件（模块/分类/题库/丢弃/忽略/锁卷/近期排除）且组规模恰为 5 时该组才入选。
+    all_new=True 时只取 5 题全是新题的组（练习新题）；否则新题整组优先、其余随机。
+    practice=False 供模考用：不套忽略/锁卷/丢弃以外的练习过滤。
+    """
+    size = max(1, min(60, int(size or ZLFX_GROUP_SIZE)))
+    n_groups = max(1, (size + ZLFX_GROUP_SIZE - 1) // ZLFX_GROUP_SIZE)
+    ex = [str(x) for x in (exclude_qids or []) if re.fullmatch(r"\d+", str(x))]
+    ex_sql = (" AND q.qid NOT IN (%s)" % ",".join("'%s'" % x for x in ex)) if ex else ""
+    extra = discard_filter(uid) + (ignored_filter(uid) + paper_lock_filter() if practice else "")
+    J = "FROM qdb.questions q LEFT JOIN srs s ON s.qid=q.qid AND s.user_id=?"
+    # 先限定「全库恰好 5 题」的整组，再叠加本次过滤条件：避免某材料本是 8 题、其中 5 题命中
+    # 分类时被误当成 5 题组，取回整组 8 题。
+    five_sql = (" AND q.material_ref IN (SELECT material_ref FROM qdb.questions "
+                "WHERE module='资料分析' AND IFNULL(material_ref,'')<>'' "
+                "AND IFNULL(material,'')<>'' GROUP BY material_ref HAVING COUNT(*)=%d)" % ZLFX_GROUP_SIZE)
+    base = f"{ZLFX_RANGE_SQL}{five_sql}{cond}{bank_clause}{extra_where}{extra}{ex_sql}"
+    having = "HAVING COUNT(*)=%d" % ZLFX_GROUP_SIZE
+    if all_new:
+        having += " AND SUM(CASE WHEN s.qid IS NULL OR s.status='new' THEN 1 ELSE 0 END)=%d" % ZLFX_GROUP_SIZE
+    refs = q_all(f"""SELECT q.material_ref ref
+                     {J} WHERE {base}
+                     GROUP BY q.material_ref {having}
+                     ORDER BY (CASE WHEN SUM(CASE WHEN s.qid IS NULL OR s.status='new' THEN 1 ELSE 0 END)=%d
+                                    THEN 0 ELSE 1 END), RANDOM() LIMIT ?""" % ZLFX_GROUP_SIZE,
+                 (uid, *(cond_args or ()), n_groups))
+    out = []
+    for g in refs:
+        out += q_all(f"""SELECT q.* {J} WHERE q.material_ref=?{extra}{ex_sql}
+                         ORDER BY q.id""", (uid, g["ref"]))
+    return out
+
+
 # ============ 模拟考试：国考 / 省考 组卷规则 ============
 # 只有两种模式（国考 / 省考），只有一种作答方式（先答后对，前端强制）。
 # 混合出题的模块顺序与题量按真实行测卷的结构走，整卷则直接按年份调出一份真题。
@@ -2757,6 +2825,9 @@ EXAM_MODULE_ORDER = ["政治理论", "常识判断", "言语理解与表达", "�
 # 主页「各模块正确率趋势」的六个固定模块与配色绑定顺序（判断推理→1 钢蓝 … 政治理论→6 陶朱）。
 # 顺序是契约：不能改成题库 GROUP BY module ORDER BY n 的题量序，否则题量一变线的颜色身份就漂了。
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
+# 按题粒度（/api/stats/module-trend-seq）单模块序列上限：超过时只保留最近的一部分作答，
+# 避免异常数据把响应撑爆；前端校验用同一个上限。
+TREND_SEQ_MAX = 50000
 
 EXAM_RULES = {
     "guokao": {
@@ -2845,19 +2916,35 @@ def exam_compose(uid, exam_type="guokao", sub_id="", paper=""):
         quota = int(quota)
         if quota <= 0:
             continue
-        got = q_all(f"""SELECT q.* FROM qdb.questions q
-                          LEFT JOIN srs s ON s.qid=q.qid AND s.user_id=?
-                         WHERE q.module=?{discard_filter(uid)}
-                         ORDER BY (CASE WHEN s.qid IS NULL OR s.status='new' THEN 0 ELSE 1 END), RANDOM()
-                         LIMIT ?""", (uid, mod, quota))
-        got = [r for r in got if r["qid"] not in picked_qids]
-        if len(got) < quota:      # 该模块题不够：放宽条件再补（忽略做没做过）
-            need = quota - len(got)
-            extra = q_all(f"""SELECT q.* FROM qdb.questions q
-                              WHERE q.module=?{discard_filter(uid)} AND q.qid NOT IN ({','.join('?' * (len(picked_qids) + len(got))) or "''"})
-                              ORDER BY RANDOM() LIMIT ?""",
-                          (mod, *(list(picked_qids) + [r["qid"] for r in got]), need)) if need else []
-            got += extra
+        if ZLFX_MODULE in (mod or ""):
+            # 资料分析按「同一材料 5 题一组」整组入卷：组内连续，不再随机散抽。
+            # mod 来自固定的 EXAM_RULES（非用户输入），直接内联成字面量避免占位符错位。
+            got = zlfx_pick_group_rows(uid, quota,
+                                       cond=" AND q.module='%s'" % mod.replace("'", "''"),
+                                       practice=False)
+            got = [r for r in got if r["qid"] not in picked_qids]
+            got = got[:quota] if len(got) >= quota else got
+            if len(got) < quota:      # 整组不够时仍按模块散题补齐，卷面题量不缩水
+                need = quota - len(got)
+                extra = q_all(f"""SELECT q.* FROM qdb.questions q
+                                  WHERE q.module=?{discard_filter(uid)} AND q.qid NOT IN ({','.join('?' * (len(picked_qids) + len(got))) or "''"})
+                                  ORDER BY RANDOM() LIMIT ?""",
+                              (mod, *(list(picked_qids) + [r["qid"] for r in got]), need)) if need else []
+                got += extra
+        else:
+            got = q_all(f"""SELECT q.* FROM qdb.questions q
+                              LEFT JOIN srs s ON s.qid=q.qid AND s.user_id=?
+                             WHERE q.module=?{discard_filter(uid)}
+                             ORDER BY (CASE WHEN s.qid IS NULL OR s.status='new' THEN 0 ELSE 1 END), RANDOM()
+                             LIMIT ?""", (uid, mod, quota))
+            got = [r for r in got if r["qid"] not in picked_qids]
+            if len(got) < quota:      # 该模块题不够：放宽条件再补（忽略做没做过）
+                need = quota - len(got)
+                extra = q_all(f"""SELECT q.* FROM qdb.questions q
+                                  WHERE q.module=?{discard_filter(uid)} AND q.qid NOT IN ({','.join('?' * (len(picked_qids) + len(got))) or "''"})
+                                  ORDER BY RANDOM() LIMIT ?""",
+                              (mod, *(list(picked_qids) + [r["qid"] for r in got]), need)) if need else []
+                got += extra
         got.sort(key=lambda r: EXAM_MODULE_ORDER.index(mod) if mod in EXAM_MODULE_ORDER else 99)
         rows += got
         picked_qids.update(r["qid"] for r in got)
@@ -4072,7 +4159,15 @@ class Handler(BaseHTTPRequestHandler):
             J = "FROM qdb.questions q LEFT JOIN srs s ON s.qid=q.qid AND s.user_id=?"
             NEW = "(s.qid IS NULL OR s.status='new')"
             excl_clause = (f" AND q.qid NOT IN ({','.join('?' * len(excl_ids))})") if excl_ids else ""
-            if mode == "ids":
+            if (_is_zlfx_scope(g("module"), bank_scope) and mode in ("new", "mix", "study", "")
+                    and not g("category") and not (g("kadian") or "").strip()):
+                # 资料分析练习：同一材料 5 题一组整组抽（学习页选资料分析 / 选四海资料分析题库）；
+                # 指定了大类/考点时仍按单题筛，避免整组里没有命中项时抽不出题。
+                rows = zlfx_pick_group_rows(
+                    uid, size, cond=cond, cond_args=args, bank_clause=bank_clause,
+                    exclude_qids=(excl_ids if mode == "new" else None),
+                    all_new=(mode == "new"))
+            elif mode == "ids":
                 # 按指定 id 取题（临时标记题复盘），保持传入顺序
                 ids = [int(x) for x in g("ids", "").split(",") if re.fullmatch(r"\d+", x.strip())][:200]
                 if not ids:
@@ -4083,7 +4178,13 @@ class Handler(BaseHTTPRequestHandler):
                     order = {int(x): i for i, x in enumerate(ids)}
                     rows.sort(key=lambda r: order.get(r["id"], 9999))
             elif mode == "material":
-                rows = q_all(f"SELECT * FROM qdb.questions WHERE material_ref=?{dcl_raw} ORDER BY id LIMIT ?", (ref, size))
+                # 材料练习只服务「同一材料 5 题一组」：非 5 题组不再可进入
+                rows = q_all(f"""SELECT * FROM qdb.questions
+                                 WHERE material_ref=?{dcl_raw}
+                                   AND material_ref IN (SELECT material_ref FROM qdb.questions
+                                         WHERE module='资料分析' AND IFNULL(material_ref,'')<>''
+                                         GROUP BY material_ref HAVING COUNT(*)=?)
+                                 ORDER BY id LIMIT ?""", (ref, ZLFX_GROUP_SIZE, size))
             elif mode == "fav":
                 rows = q_all(f"""SELECT q.* {J}
                                 WHERE q.qid IN (SELECT qid FROM favorites WHERE user_id=?){cond}
@@ -4457,6 +4558,93 @@ class Handler(BaseHTTPRequestHandler):
                 "excluded": excluded,
             })
 
+        if path == "/api/stats/module-trend-seq":
+            # 总览「各模块正确率趋势」的按题粒度（懒加载）：窗口与口径和 /api/stats/module-trend 逐条同源——
+            # 同一套 first_rows（每题全历史最早一次有效作答：graded_at 非空、dropped=0、choice/answer
+            # 去空格后非空、IFNULL(gp.mode,'') NOT IN ('review','exam')、ROW_NUMBER 排序键一致）+
+            # exam_rows（模考不去重、按 answered_at 归日、空 choice/answer 不计）+ LEFT JOIN qdb.questions，
+            # TRIM(module) 属 TREND_MODULES 才入线，其余计入 excluded；未来日期夹回今天，最早有效作答日
+            # 到今天、超过 3660 天只留最近 3660 天，dates 连续（与 module-trend 完全一致）。
+            # 差别只是输出形状：每题一条 [dayIndex, ok]（dayIndex 是 dates 下标、ok 为 0/1），按作答时间
+            # 升序（answered_at 优先、空则 graded_at），同一时刻用 graded_at / gid / qid 稳定破平；
+            # 同模块的 dayIndex 因此非降序。前端一次取回后本地按题分桶（每 N 题一组），
+            # 切范围 / 切题数 / 切模块都零请求。同窗口下逐模块 len(seq) == n、Σok == c。
+            # 服务端同样不算正确率：小数只在客户端 trendPct(c, n) 算一次。
+            uid = need_uid(g("token"))
+            end = datetime.date.fromisoformat(today())
+            rows = q_all("""
+                WITH first_rows AS (
+                    SELECT it.qid qid,
+                           date(COALESCE(NULLIF(it.answered_at,''), it.graded_at)) d,
+                           COALESCE(NULLIF(it.answered_at,''), it.graded_at) ts,
+                           it.graded_at gat, it.gid gid,
+                           CASE WHEN UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer)) THEN 1 ELSE 0 END ok,
+                           ROW_NUMBER() OVER (PARTITION BY it.qid
+                                              ORDER BY IFNULL(it.graded_at, gp.started), it.gid) rn
+                      FROM practice_items it JOIN practice_groups gp ON gp.gid = it.gid
+                     WHERE gp.uid = ? AND it.graded_at IS NOT NULL
+                       AND IFNULL(it.dropped, 0) = 0
+                       AND IFNULL(gp.mode, '') NOT IN ('review','exam')
+                       AND TRIM(IFNULL(it.choice,'')) <> '' AND TRIM(IFNULL(it.answer,'')) <> ''
+                ), exam_rows AS (
+                    SELECT it.qid qid,
+                           date(COALESCE(NULLIF(it.answered_at,''), it.graded_at)) d,
+                           COALESCE(NULLIF(it.answered_at,''), it.graded_at) ts,
+                           it.graded_at gat, it.gid gid,
+                           CASE WHEN UPPER(TRIM(it.choice)) = UPPER(TRIM(it.answer)) THEN 1 ELSE 0 END ok
+                      FROM practice_items it JOIN practice_groups gp ON gp.gid = it.gid
+                     WHERE gp.uid=? AND gp.mode='exam' AND it.graded_at IS NOT NULL
+                       AND IFNULL(it.dropped,0)=0 AND TRIM(IFNULL(it.choice,''))<>''
+                       AND TRIM(IFNULL(it.answer,''))<>''
+                ), allrows AS (
+                    SELECT qid, d, ts, gat, gid, ok FROM first_rows WHERE rn = 1
+                    UNION ALL
+                    SELECT qid, d, ts, gat, gid, ok FROM exam_rows
+                )
+                SELECT TRIM(IFNULL(q.module,'')) m, date(a.d) d, a.ok ok
+                  FROM allrows a LEFT JOIN qdb.questions q ON q.qid = a.qid
+                 WHERE date(a.d) IS NOT NULL
+                 ORDER BY a.ts, a.gat, a.gid, a.qid, a.ok
+            """, (uid, uid))
+            # 与 module-trend 相同的窗口：脏日期（未来时间）夹回今天、无法解析的行跳过，
+            # 起点 = 全部有效行里最早的一天（含 excluded 模块），超 3660 天只留最近 3660 天。
+            clean = []
+            for r in rows:
+                d = r["d"]
+                try:
+                    dt = datetime.date.fromisoformat(d)
+                except (TypeError, ValueError):
+                    continue
+                if dt > end:
+                    dt = end
+                clean.append((r["m"], dt, 1 if r["ok"] == 1 else 0))
+            if clean:
+                first = min(x[1] for x in clean)
+            else:
+                first = end
+            start = first
+            if (end - start).days > 3659:
+                start = end - datetime.timedelta(days=3659)
+            days = (end - start).days + 1
+            dates = [(start + datetime.timedelta(days=i)).isoformat() for i in range(days)]
+            idx = {d: i for i, d in enumerate(dates)}
+            seqs = {m: [] for m in TREND_MODULES}
+            excluded = 0
+            for m, dt, ok in clean:
+                i = idx.get(dt.isoformat())
+                if m in seqs and i is not None:
+                    seqs[m].append([i, ok])          # 已按作答时间升序，同模块 dayIndex 非降序
+                else:
+                    excluded += 1
+            for m in TREND_MODULES:
+                if len(seqs[m]) > TREND_SEQ_MAX:    # 超长只保留最近的部分作答，防止响应被撑爆
+                    del seqs[m][:-TREND_SEQ_MAX]
+            return self._send(200, {
+                "from": dates[0], "to": dates[-1], "dates": dates,
+                "modules": [{"m": m, "seq": seqs[m]} for m in TREND_MODULES],
+                "excluded": excluded,
+            })
+
         if path == "/api/streak":
             uid = need_uid(g("token"))
             m = done_by_day(uid)                     # 口径同上：热力图、打卡、总览三处数字一致
@@ -4672,19 +4860,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"rows": rows})
 
         if path == "/api/materials":
-            size = max(1, min(100, _int(g("size"), 50)))
-            rows = q_all("""SELECT g.ref, g.n, q.id rep_id, q.material, q.kadian
+            # 材料练习池只保留「同一材料 5 题一组」；不满足 5 题的材料组不再列出
+            size = max(1, min(2000, _int(g("size"), 500)))
+            rows = q_all("""SELECT g.ref, g.n, q.id rep_id, q.qid rep_qid, q.material
                             FROM (SELECT material_ref ref, COUNT(*) n, MIN(id) rep
-                                  FROM qdb.questions WHERE module='资料分析' AND material_ref!=''
-                                  GROUP BY material_ref HAVING n>=2) g
+                                  FROM qdb.questions
+                                  WHERE module='资料分析' AND IFNULL(material_ref,'')<>''
+                                  GROUP BY material_ref HAVING COUNT(*)=?) g
                             JOIN qdb.questions q ON q.id=g.rep
-                            ORDER BY g.n DESC LIMIT ?""", (size,))
+                            ORDER BY (CASE WHEN g.ref LIKE 'zlfx-%' THEN 0 ELSE 1 END),
+                                     q.id LIMIT ?""", (ZLFX_GROUP_SIZE, size))
             out = []
             for r in rows:
                 # 先剥离疑点/解析块，避免材料组列表页剧透答案
                 snippet = re.sub(r"<[^>]+>", " ", strip_leak_blocks(r["material"] or ""))
                 snippet = re.sub(r"\s+", " ", snippet).strip()[:70]
-                out.append({"ref": r["ref"], "n": r["n"], "rep_id": r["rep_id"], "snippet": snippet})
+                bi = bank_of(r["rep_qid"]) or {}
+                out.append({"ref": r["ref"], "n": r["n"], "rep_id": r["rep_id"],
+                            "snippet": snippet, "title": _zlfx_group_title(r["ref"]),
+                            "bank": bi.get("name", "")})
             return self._send(200, {"rows": out})
 
         if path == "/api/doubts":

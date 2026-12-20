@@ -388,13 +388,16 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         # 汉字与阿拉伯数字段号：新放行 18 题（含用户截图 2020 北京乡镇《流浪地球》组 2453232/2453234），
         # 其中 20 题原靠不确定题保护显示转为规则直放（review 330→310）→
         # shown_rule 4464→4502、hidden_rule 2982→2944、hidden_final 2652→2634、shown_final 4794→4812。
+        # 2026-12-20 导入《四海公考 · 资料分析600题（2026）》600 题：全部带材料图且模块为资料分析
+        # （恒显示）→ with_material 7446→8046、shown_rule 4502→5102、shown_final 4812→5412，
+        # hidden_rule 2944 / review 310 / hidden_final 2634 / ziliao_no_material 13 不变。
         c = self.counts
-        self.assertEqual(c["with_material"], 7446)
-        self.assertEqual(c["shown_rule"], 4502)
+        self.assertEqual(c["with_material"], 8046)
+        self.assertEqual(c["shown_rule"], 5102)
         self.assertEqual(c["hidden_rule"], 2944)
         self.assertEqual(c["review"], 310)
         self.assertEqual(c["hidden_final"], 2634)
-        self.assertEqual(c["shown_final"], 4812)
+        self.assertEqual(c["shown_final"], 5412)
         self.assertEqual(c["ziliao_no_material"], 13)
 
     def test_review_by_module(self):
@@ -472,6 +475,7 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         2026-12-16 下午新增 35/36/37 三季模考卷 60 道带材料资料分析题（恒显示）→ 2660 / 4786。
         2026-12-16 篇章原文漏放修复（圈号段落 + 祝融星组白名单）放行 8 题 → 2652 / 4794。
         2026-12-20 段落编号全文匹配 + 篇章问法补全放行 18 题（含 2020 北京乡镇 2453232/2453234）→ 2634 / 4812。
+        2026-12-20 导入四海资料分析 600 题（全部带材料、资料分析恒显示）→ 2634 / 5412。
         """
         flag1 = flag0_with_material = flag0_without_material = 0
         bad = []
@@ -489,8 +493,8 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
                 flag0_without_material += 1
         self.assertEqual(bad, [])
         self.assertEqual(flag1, 2634)
-        self.assertEqual(flag0_with_material, 4812)
-        self.assertEqual(flag0_without_material, 28287 - 2634 - 4812)
+        self.assertEqual(flag0_with_material, 5412)
+        self.assertEqual(flag0_without_material, 28887 - 2634 - 5412)
 
 
 class OptionBodyDedupTest(unittest.TestCase):
@@ -551,7 +555,7 @@ class FrontendVersionSyncTest(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         js = APP_JS.read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261220a")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261220c")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
         self.assertIn("const APP_VER = '%s';" % meta, js)
 
