@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261221a';
+const APP_VER = 'shixizhi-1.0.0-preview.20261221b';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -3056,6 +3056,7 @@ async function startSession(cfg) {
     reviewCount: 0, reviewPoolDone: false, reviewEnded: false,
     reviewCounted: new Set(),
   };
+  state.revDeckOpen = false;       // 新开一组时答题卡恢复单行滑动（与模考解析题号条一致）
   addSeen(res.cards.map(c => c.qid));
   renderCard();
   saveSession();
@@ -5135,9 +5136,11 @@ function toggleRevFold(force) {
   return next;
 }
 
-/* 复习答题卡：置顶放在复习条下面（2026-11-25 用户要求），本组所有题目平铺，
-   已评的题按档位着色、当前题高亮，点任意题号直接跳过去（跳过去还能改掌握程度）。
-   手机端一屏放不下，CSS 里整块隐藏（.rev-deck），靠顶栏的上一题 / 下一题换题。 */
+/* 复习答题卡：置顶放在复习条下面（2026-11-25 用户要求），已评的题按档位着色、当前题高亮，
+   点任意题号直接跳过去（跳过去还能改掌握程度）。
+   2026-12-21：题号条改成和模考解析题号条一致——默认单行横向滑动、当前题自动居中，
+   题多时可点「展开」看整页矩阵、「收起」回到单行（完整复习一次几百题，平铺太占屏）。
+   时限 / 目标复习仍不显示答题卡（顶栏只保留已复习计数）。 */
 function revSheetHtml() {
   const S = state.session;
   return S && (S.reviewDurationMs || S.reviewTarget) ? '' : revAnswerSheetHtml(S);
@@ -5146,6 +5149,8 @@ function revAnswerSheetHtml(S) {
   if (!S) return '';
   const rec = S.rev || {};
   const n = S.queue.length;
+  const canExpand = n > 12;
+  const open = canExpand && !!state.revDeckOpen;
   let revN = 0;
   const dots = S.queue.map((c, i) => {
     const r = rec[c.id] || {};
@@ -5157,15 +5162,44 @@ function revAnswerSheetHtml(S) {
     const t = g ? '已记「' + gradeLabel(g) + '」' : (r.rev ? '已看解析，未评档' : '未评档');
     return `<button type="button" class="${cls.join(' ')}" data-rev-i="${i}" title="第 ${i + 1} 题 · ${t}">${i + 1}</button>`;
   }).join('');
-  return `<div class="sheet-card rev-sheet rev-deck" id="rev-deck">
+  return `<div class="sheet-card rev-sheet rev-deck${open ? ' expanded' : ''}" id="rev-deck">
     <div class="rev-deck-head"><b>答题卡</b><span class="sub rev-sheet-count">已评 ${revN} / ${n}</span></div>
-    <div class="exam-nav rev-deck-nav">${dots}</div>
+    <div class="exam-nav rev-deck-nav${open ? ' expanded' : ''}" id="rev-deck-nav" aria-label="题号导航">${dots}</div>
+    ${canExpand ? `<button type="button" class="rev-deck-toggle" id="rev-deck-toggle" aria-expanded="${open ? 'true' : 'false'}" title="展开 / 收起全部题号">${open ? '收起' : '展开'}</button>` : ''}
   </div>`;
 }
 
 function bindRevSheet(scope) {
   if (!scope) return;
   scope.querySelectorAll('[data-rev-i]').forEach(b => b.onclick = () => revGoto(+b.dataset.revI));
+  const nav = scope.querySelector('.rev-deck-nav');
+  // 单行滑动时把当前题滚到可视区中间（只改容器 scrollLeft，不动整页位置）
+  const placeCur = () => {
+    if (!nav || nav.classList.contains('expanded')) return;
+    if (nav.scrollWidth <= nav.clientWidth + 1) return;
+    const cur = nav.querySelector('.exam-dot.cur');
+    if (!cur) return;
+    const left = cur.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
+    nav.scrollLeft = Math.max(0, left - (nav.clientWidth - cur.offsetWidth) / 2);
+  };
+  placeCur();
+  if (nav) nav.addEventListener('wheel', e => {
+    if (nav.scrollWidth <= nav.clientWidth + 1 || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    const d = e.deltaY, max = nav.scrollWidth - nav.clientWidth;
+    if ((d < 0 && nav.scrollLeft <= 0) || (d > 0 && nav.scrollLeft >= max - 1)) return; // 到头了就把滚动还给页面
+    e.preventDefault();
+    nav.scrollLeft += d;
+  }, { passive: false });
+  const tg = scope.querySelector('#rev-deck-toggle');
+  if (tg) tg.onclick = () => {
+    const open = !nav.classList.contains('expanded');
+    state.revDeckOpen = open;
+    nav.classList.toggle('expanded', open);
+    scope.classList.toggle('expanded', open);
+    tg.textContent = open ? '收起' : '展开';
+    tg.setAttribute('aria-expanded', String(open));
+    if (open) nav.scrollLeft = 0; else placeCur();
+  };
 }
 /* 记完/改完档位后就地刷新答题卡的颜色与计数，不重建 DOM（否则按钮事件会丢） */
 function syncRevSheet() {

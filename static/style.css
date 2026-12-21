@@ -1193,6 +1193,7 @@ button, a, input[type="range"], .opt{ -webkit-tap-highlight-color:transparent }
   .rp-dots{gap:6px}
   .rp-dot{width:32px;height:32px}
   .ra-dots-toggle{height:32px;padding:0 9px}
+  .rev-deck-toggle{height:32px;padding:0 9px}
   .rp-actions{display:grid;grid-template-columns:1fr}
   .rp-actions .btn{min-width:0;width:100%}
 }
@@ -1681,12 +1682,24 @@ html[data-theme="dark"] .tq-full .material img[flag="tex"]{
 .rev-deck-head{display:flex;flex-direction:column;justify-content:center;gap:1px;flex:0 0 auto;line-height:1.3}
 .rev-deck-head b{font-size:12.5px;letter-spacing:.02em}
 .rev-deck-head .sub{font-size:11.5px;color:var(--ink-3);white-space:nowrap}
-.sheet-card.rev-deck .rev-deck-nav{flex:1 1 auto;margin:0;gap:5px;flex-wrap:wrap}
+/* 题号条和模考解析一致：默认单行横向滑动、当前题自动居中，题多时点「展开」看整页矩阵 */
+.sheet-card.rev-deck .rev-deck-nav{flex:1 1 auto;margin:0;gap:5px;flex-wrap:nowrap;min-width:0;
+  overflow-x:auto;overflow-y:hidden;padding:4px 2px;scrollbar-width:none;
+  -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.sheet-card.rev-deck .rev-deck-nav::-webkit-scrollbar{display:none}
+.sheet-card.rev-deck .rev-deck-nav .exam-dot{flex:0 0 auto}
+.sheet-card.rev-deck.expanded{align-items:flex-start}
+.sheet-card.rev-deck .rev-deck-nav.expanded{flex-wrap:wrap;overflow:visible;padding:4px 2px}
 .sheet-card.rev-deck .exam-dot{width:28px;height:28px;font-size:12px}
+.rev-deck-toggle{flex:0 0 auto;align-self:flex-start;height:34px;padding:0 11px;border-radius:9px;
+  border:1px solid var(--rule);background:var(--surface);color:var(--ink-2);font-size:12px;
+  font-weight:700;cursor:pointer;white-space:nowrap;transition:.14s var(--ease)}
+.rev-deck-toggle:hover{border-color:var(--brand);color:var(--brand)}
 .rev-progress{margin-bottom:10px;font-size:12.5px}
 .rev-progress .pbar{height:4px;margin-top:4px}
 @media(min-width:761px){.rev-deck ~ .answer-viewport.ink-zoomed{max-height:calc(100dvh - 206px)}}
-@media(max-width:760px){.sheet-card.rev-deck{display:none}}
+@media(min-width:761px){.rev-deck:not(.expanded) ~ .answer-viewport.ink-zoomed{max-height:calc(100dvh - 170px)}}
+@media(max-width:760px){.rev-deck ~ .answer-viewport.ink-zoomed{max-height:calc(100dvh - 200px)}}
 /* 窄屏复习：先给进度数字保留宽度，右侧控件实在放不下时才折行。 */
 @media(max-width:560px){
   .rev-progress .pp-main{flex:1 0 auto}
