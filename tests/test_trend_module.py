@@ -32,7 +32,7 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261220d"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261221a"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
 SEQ_ROUTE = "/api/stats/module-trend-seq"
@@ -171,18 +171,19 @@ class TrendStaticContractTest(unittest.TestCase):
         for ln in body:
             self.assertTrue(ln.startswith(("新增：", "优化：", "修复：")),
                             "正文每行必须以新增 / 优化 / 修复开头：%r" % ln[:12])
-        self.assertTrue(any(ln.startswith("新增：") for ln in body), "本次新增的按题粒度必须用「新增：」说明")
-        self.assertTrue(any(ln.startswith("优化：") for ln in body), "本次改动必须用「优化：」说明")
-        self.assertTrue(any("按题" in ln and "10 / 15 / 20 / 30" in ln and "5–100" in ln for ln in body),
-                        "公告要写清预设 10 / 15 / 20 / 30 与自定义 5–100")
-        self.assertTrue(any("正确率" in ln and "加权" in ln for ln in body))
-        self.assertTrue(any("题号区间" in ln for ln in body))
+        self.assertTrue(any(ln.startswith("新增：") and "资料分析" in ln for ln in body),
+                        "公告必须说明资料分析题目已恢复")
+        self.assertTrue(any(ln.startswith("优化：") and "作答与成绩" in ln for ln in body),
+                        "公告必须说明已有作答与成绩保留")
+        self.assertTrue(any(ln.startswith("修复：") and "题目数不完整" in ln for ln in body),
+                        "公告必须说明模拟卷题数问题已修复")
         self.assertEqual(tail, "刷新页面即可生效。")
         for leaked in ("server.py", "app.js", "style.css", "module-trend", "SQL", "ROW_NUMBER"):
             self.assertNotIn(leaked, notes, "公告只写用户可感知的变化")
         # 公告与 CHANGELOG 首段一致；历史构建的趋势说明也保留在日志里
         changelog = CHANGELOG_MD.read_text(encoding="utf-8")
         self.assertIn(notes.strip(), changelog, "CHANGELOG 必须收录与 APP_RELEASE_NOTES 一致的公告原文")
+        self.assertIn("shixizhi-1.0.0-preview.20261221a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261220d", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261220a", changelog)
         self.assertIn("shixizhi-1.0.0-preview.20261218b", changelog)
