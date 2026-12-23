@@ -32,6 +32,18 @@
 - **口径**：正确率与进度条分母用可核对题数 `m.graded`，存在待核对题时追加「（已核对 K 题）」，不让无答案题拉低正确率；老报告没有 `gradable` 字段时按可核对处理，等同旧版行为。
 - **验证**：`tests/test_qbank_material_fix.py`、`tests/test_study_time_fix.py`、`tests/test_trend_module.py`、`tests/test_p2_runtime.py` 共 149 项通过；浅色 / 深色主题下无头 Chrome 探针确认进度条 5px、填充 60% / 50% / 0% 与 `--ok` 颜色正常。
 
+### 追加（构建号 shixizhi-1.0.0-preview.20261223c）：模考解析 / 复习 / 练习报告统一点亮正确选项
+
+```text
+修复：模拟考试、练习报告和复习中，部分新卷题目只看得到「你的选择」、看不到正确选项绿色标记的问题已修复。
+优化：正确选项统一按标准答案点亮并标出「正确答案」，错选仍保留红色标识，与日常练习保持一致。
+刷新页面即可生效。
+```
+
+- **现象与根因**：2026 省考等新卷中有 267 道单选题在题库 `options` JSON 里的 `is_answer` 标记缺失（如 qid `19890090`），另有 338 道多选 / 组合答案题的标记与单个字母答案不可比；解析页（含模考报告「全部解析」）与复习页按 `o.is_answer` 判断正确项，于是只标出「你的选择」，正确选项没有绿色高亮。
+- **改法**：服务端 `clean_card(reveal=True)` 统一以 `answer`（单个 A–F 字母）重算 `options[].is_answer`，覆盖看解析 / 复习 / 模考报告 / 题目详情等全部出口；前端新增 `optIsAnswer(o, answer)` 兜底，`renderOptions`、`analysisPage`、题目详情页都按「标记或标准答案」判定，旧会话快照恢复也生效。
+- **验证**：`tests/test_qbank_material_fix.py`、`tests/test_study_time_fix.py`、`tests/test_trend_module.py`、`tests/test_p2_runtime.py` 全通过；本地题库全量 28,066 题核对：单字母答案题 27,599 道中 27,332 道标记原本正确、267 道缺标；qid `19890090` 解析页探针确认 A 项点亮 `show-ans` 并显示「正确答案」。
+
 ## re1.3.5 — 2026-12-21
 
 ### 优化（构建号 shixizhi-1.0.0-preview.20261221b）：完整复习答题卡默认单行滑动，可展开全部题号

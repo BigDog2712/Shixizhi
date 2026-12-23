@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261223b';
+const APP_VER = 'shixizhi-1.0.0-preview.20261223c';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -4370,10 +4370,18 @@ function bindPick(el, fn) {
   });
 }
 
+/* 正确选项判定：优先用选项上的 is_answer；部分新卷该标记缺失/错位时按标准答案字母兜底 */
+function optIsAnswer(o, answer) {
+  if (o && o.is_answer) return true;
+  const a = String(answer || '').trim().toUpperCase();
+  return /^[A-F]$/.test(a) && String((o && o.key) || '').trim().toUpperCase() === a;
+}
+
 function renderOptions() {
   const S = state.session, c = S.queue[S.idx], box = document.getElementById('opts');
   const rev = S.full;
   const opts = rev ? rev.options : c.options;
+  const ansKey = (rev && rev.answer) || (c && c.answer) || '';
   const answerable = !isRev(S);
   if (isDeferred(S)) {
     // 先答后对：只标记所选项，不显示对错；可随时改选
@@ -4401,26 +4409,27 @@ function renderOptions() {
     // 复习：正确项直接点亮；点过选项的，把选错的那一项也标红，一眼看出错在哪
     box.innerHTML = `<div class="opts">` + opts.map(o => {
       let cls = 'opt';
-      if (o.is_answer) cls += ' ans-key' + (S.chosen === o.key ? ' correct' : '');
+      if (optIsAnswer(o, ansKey)) cls += ' ans-key' + (S.chosen === o.key ? ' correct' : '');
       else if (S.chosen === o.key) cls += ' wrong';
       return `<div class="${cls}">
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${o.is_answer ? '<span class="ans-badge" style="color:var(--ok);font-weight:800">✔ 正确</span>'
+        ${optIsAnswer(o, ansKey) ? '<span class="ans-badge" style="color:var(--ok);font-weight:800">✔ 正确</span>'
           : (S.chosen === o.key ? '<span style="color:var(--bad);font-weight:800">✗ 你选</span>' : '')}
       </div>`;
     }).join('') + `</div>`;
   } else {
     box.innerHTML = `<div class="opts">` + opts.map(o => {
       let cls = 'opt';
+      const ok = optIsAnswer(o, ansKey);
       if (S.phase === 'answer') {
-        if (o.is_answer) cls += ' show-ans';
-        if (S.chosen === o.key && !o.is_answer) cls += ' wrong';
-        if (S.chosen === o.key && o.is_answer) cls += ' correct';
+        if (ok) cls += ' show-ans';
+        if (S.chosen === o.key && !ok) cls += ' wrong';
+        if (S.chosen === o.key && ok) cls += ' correct';
       }
       const clickable = (answerable && S.phase === 'question');
       return `<div class="${cls}" ${clickable ? `data-key="${o.key}"` : ''}>
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${S.phase === 'answer' && o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔ 正确</span>' : ''}
+        ${S.phase === 'answer' && ok ? '<span style="color:var(--ok);font-weight:800">✔ 正确</span>' : ''}
       </div>`;
     }).join('') + `</div>`;
     if (answerable && S.phase === 'question') {
@@ -6108,10 +6117,10 @@ function analysisPage(rows, filter, pos, ctx) {
       </div>
       ${c.material ? `<details class="material-wrap"><summary style="cursor:pointer;color:var(--brand);margin-bottom:8px">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
       <div class="stem">${c.stem || '<i>（题干为图片，见下方选项）</i>'}</div>
-      <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''} ${r.chosen === o.key && o.is_answer ? 'correct' : ''} ${r.chosen === o.key && !o.is_answer ? 'wrong' : ''}">
+      <div class="opts">${c.options.map(o => { const ok = optIsAnswer(o, c.answer); return `<div class="opt ${ok ? 'show-ans' : ''} ${r.chosen === o.key && ok ? 'correct' : ''} ${r.chosen === o.key && !ok ? 'wrong' : ''}">
         <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-        ${o.is_answer ? '<span class="opt-picked ok">正确答案</span>' : (r.chosen === o.key ? '<span class="opt-picked bad">你的选择</span>' : '')}
-      </div>`).join('')}</div>
+        ${ok ? '<span class="opt-picked ok">正确答案</span>' : (r.chosen === o.key ? '<span class="opt-picked bad">你的选择</span>' : '')}
+      </div>`; }).join('')}</div>
       <div class="qtools" style="margin-top:14px">
         <button class="qtool ${c.fav ? 'on' : ''}" id="ra-fav">${c.fav ? '★ 已收藏' : '☆ 收藏'}</button>
         <a class="qtool" href="#/detail?id=${c.id}">🔍 完整标注</a>
@@ -6707,9 +6716,9 @@ async function viewDetail(id, from) {
   ${c.ask_model ? `<div class="askmodel">💡 问法模型：${esc(c.ask_model)}</div>` : ''}
   ${c.material ? `<details open class="material-wrap"><summary style="cursor:pointer;color:var(--brand);margin-bottom:8px">📄 给定材料</summary><div class="material">${c.material}</div></details>` : ''}
   <div class="stem">${c.stem}</div>
-  <div class="opts">${c.options.map(o => `<div class="opt ${o.is_answer ? 'show-ans' : ''}">
+  <div class="opts">${c.options.map(o => { const ok = optIsAnswer(o, c.answer); return `<div class="opt ${ok ? 'show-ans' : ''}">
     <span class="k">${o.key}</span><span class="body">${optBody(o)}</span>
-    ${o.is_answer ? '<span style="color:var(--ok);font-weight:800">✔</span>' : ''}</div>`).join('')}</div>
+    ${ok ? '<span style="color:var(--ok);font-weight:800">✔</span>' : ''}</div>`; }).join('')}</div>
   <div class="answer-line right">正确答案：${esc(c.answer)}${ansHistHtml(c, '')}</div>
   ${noteBox(c)}
   <div class="reveal">

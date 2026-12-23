@@ -278,6 +278,22 @@ class CleanCardMaterialTest(unittest.TestCase):
             self.assertIn("第一段正文", c["material"])
             self.assertIn("第二段正文", c["material"])
 
+    def test_answer_reveal_normalizes_is_answer_flags(self):
+        """部分新卷 options 的 is_answer 缺失/错位：揭示答案时按标准答案重新点亮正确项。"""
+        opts = '[{"key":"A","text":"甲"},{"key":"B","text":"乙"},{"key":"C","text":"丙"},{"key":"D","text":"丁"}]'
+        c = self.card(True, answer="A", options=opts)
+        self.assertEqual([o["key"] for o in c["options"] if o.get("is_answer")], ["A"])
+        # 标记错位（库里标了 B，标准答案是 A）也以答案列为准
+        bad = '[{"key":"A","text":"甲"},{"key":"B","text":"乙","is_answer":true}]'
+        c2 = self.card(True, answer="A", options=bad)
+        self.assertEqual([o["key"] for o in c2["options"] if o.get("is_answer")], ["A"])
+        # 非单个字母答案（多选 / 组合）不覆盖原有标记
+        c3 = self.card(True, answer="AB", options=bad)
+        self.assertEqual([o["key"] for o in c3["options"] if o.get("is_answer")], ["B"])
+        # 做题阶段仍未揭示：全部强制 False
+        c4 = self.card(False, answer="A", options=bad)
+        self.assertEqual([o["key"] for o in c4["options"] if o.get("is_answer")], [])
+
     def test_plain_blockquote_without_callout_is_kept(self):
         mat = "> 这是一句普通引用，不是备注块。\n正文"
         c = self.card(True, module="资料分析", stem="从文中可知", material=mat, material_ref="r1")
@@ -565,7 +581,7 @@ class FrontendVersionSyncTest(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         js = APP_JS.read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261223b")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261223c")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
         self.assertIn("const APP_VER = '%s';" % meta, js)
 

@@ -1915,8 +1915,8 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("优化：练习报告与模考报告的模块统计恢复显示「共 N 题，答对 X 题，正确率 P%，用时 T」，并在下面补回绿色正确率进度条，答对数用绿色加粗标出。\n"
-"修复：模块统计只剩「已核对 K 题」、看不到各模块答对多少题的问题已修复。\n"
+APP_RELEASE_NOTES = ("修复：模拟考试、练习报告和复习中，部分新卷题目只看得到「你的选择」、看不到正确选项绿色标记的问题已修复。\n"
+"优化：正确选项统一按标准答案点亮并标出「正确答案」，错选仍保留红色标识，与日常练习保持一致。\n"
 "刷新页面即可生效。")
 
 
@@ -2638,6 +2638,12 @@ def clean_card(row, reveal=False, uid=DEFAULT_UID):
         for o in d["options"]:
             o["is_answer"] = False
     else:
+        # 正确项以标准答案列为准：部分新卷题目 options 里的 is_answer 标记缺失或错位，
+        # 看解析 / 复习 / 模考报告统一按 answer 重新点亮，避免只标「你的选择」看不到正确项
+        ans_key = str(row["answer"] or "").strip().upper()
+        if re.fullmatch(r"[A-F]", ans_key):
+            for o in d["options"]:
+                o["is_answer"] = str(o.get("key", "")).strip().upper() == ans_key
         d.update({
             "answer": row["answer"], "reasoning": row["reasoning"],
             "fastest": row["fastest"], "pitfalls": row["pitfalls"],
