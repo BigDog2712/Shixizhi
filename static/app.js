@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261223a';
+const APP_VER = 'shixizhi-1.0.0-preview.20261223b';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -5962,8 +5962,12 @@ function renderReport(sessionOverride, archiveCtx) {
   const byMod = {};
   rs.forEach(r => {
     const k = r.card.module || '其他';
-    const m = byMod[k] || (byMod[k] = { n: 0, right: 0, ms: 0 });
-    m.n++; if (r.gradable && r.chosen && r.right) m.right++; m.ms += r.ms;
+    const m = byMod[k] || (byMod[k] = { n: 0, graded: 0, right: 0, ms: 0 });
+    m.n++;
+    // 待核对题（gradable === false）只计入题数与用时，不参与正确率；老报告没有 gradable 字段，按可核对处理
+    if (r.gradable !== false) m.graded++;
+    if (r.gradable !== false && r.chosen && r.right) m.right++;
+    m.ms += r.ms;
   });
   const cfg = S.cfg || {};
   const isExam = S.mode === 'exam';
@@ -6002,7 +6006,8 @@ function renderReport(sessionOverride, archiveCtx) {
       </div>
       ${Object.entries(byMod).map(([k, m]) => `
         <div class="rp-mod"><b>${esc(k)}</b>
-          <span class="sub" style="margin:0">共 ${m.n} 题 · 已核对 ${rs.filter(r => r.gradable !== false && (r.card.module || '其他') === k).length} 题 · 用时 ${fmtDur(m.ms)}</span>
+          <span class="sub" style="margin:0">共 ${m.n} 题，答对 <em style="font-style:normal;color:var(--ok);font-weight:700">${m.right}</em> 题，正确率 ${m.graded ? Math.round(m.right / m.graded * 100) : 0}%${m.n > m.graded ? `（已核对 ${m.graded} 题）` : ''}，用时 ${fmtDur(m.ms)}</span>
+          <div class="pbar"><i style="width:${m.graded ? m.right / m.graded * 100 : 0}%;background:var(--ok)"></i></div>
         </div>`).join('')}
       ${R.gradeFail ? `<p class="rp-warn">⚠ 有 ${R.gradeFail} 题的作答记录未能写入复习计划（网络异常），报告本身不受影响。</p>` : ''}
     </section>
