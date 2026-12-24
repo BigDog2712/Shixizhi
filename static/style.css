@@ -1609,6 +1609,16 @@ html[data-theme="dark"] .tlive-mat-b img[flag="tex"],
 html[data-theme="dark"] .tlive-stem-body img[flag="tex"],
 html[data-theme="dark"] .tq-full .material img[flag="tex"]{
   background:transparent;border-color:transparent;filter:brightness(0) invert(1)}
+/* 例外：少量题目选项/题干的公式是白底黑字 PNG（90-图片/题目图/*.png，RGB 无 alpha 通道）。
+   上面 brightness(0) 会把白底也压成黑再反相成整块纯白，选项只剩白方块。
+   这类图改为只反相 + screen 混合：白底→黑→透出卡片底色，黑字→白字；
+   透明底的 webp 公式图继续走上一条规则，两种图在暗色下观感一致。 */
+html[data-theme="dark"] img[flag="tex"][src$=".png"]{
+  background:transparent;border-color:transparent;filter:invert(1);mix-blend-mode:screen}
+/* 但图形推理/资料图这类「大图」不是公式：保留白底原图，不反相，避免黑白关系被反转成负片。
+   app.js 的 markTexFigures 按 HTML width>=120 给白底 PNG 公式图打 .tex-figure（小分数/符号图仍反相透明）。 */
+html[data-theme="dark"] img[flag="tex"].tex-figure{
+  filter:none;mix-blend-mode:normal;background:#fff;border-radius:6px}
 
 /* 复习模式：解析直接展开，正确答案放在解析末尾并默认打码——先自评再核对 */
 .ans-open .reveal{margin:0 0 12px}

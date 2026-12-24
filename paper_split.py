@@ -57,11 +57,26 @@ def module_of(no):
     return ""
 
 
+# 画横线标注标记：page_rows 给「线正上方有字」的字符包上这对不可见字符，
+# assemble / _fb_assemble 再还原成 <u>…</u>（纯文本字段里会被清掉）。
+UL_OPEN = "\ue000"
+UL_CLOSE = "\ue001"
+
+
+def strip_ul(s):
+    return s.replace(UL_OPEN, "").replace(UL_CLOSE, "")
+
+
+def _ul_html(s):
+    return html.escape(s).replace(UL_OPEN, "<u>").replace(UL_CLOSE, "</u>")
+
+
 def _is_cjk(ch):
     if not ch:
         return False
     o = ord(ch)
-    return (0x4E00 <= o <= 0x9FFF) or (0x3000 <= o <= 0x303F) or (0xFF00 <= o <= 0xFF65)
+    return (0x4E00 <= o <= 0x9FFF) or (0x3000 <= o <= 0x303F) or (0xFF00 <= o <= 0xFF65) \
+        or (0xE000 <= o <= 0xE001)
 
 
 def join_text(parts):
@@ -139,25 +154,43 @@ def page_rows(page, anchor_bottom=False):
                     ch = c["c"]
                     if ch.strip() == "":
                         ch = " "
-                    chars.append((c["bbox"][0], ch))
+                    chars.append({"x0": c["bbox"][0], "x1": c["bbox"][2],
+                                  "ch": ch, "ul": False})
             if not chars:
                 continue
-            chars.sort(key=lambda t: t[0])
+            chars.sort(key=lambda t: t["x0"])
             lines.append({"x0": x0, "x1": x1, "y0": y0, "y1": y1, "chars": chars})
 
-    # 回填填空线：线画在行底线下方（rect.y0 ≈ 行.y1），并紧贴其所引领的那段文字左侧
+    # 回填细线：同一种线有两种身份——
+    #   1) 线正上方有文字（字符中心落在横线段内）→ 卷面「画横线」标注：
+    #      把这些字符标成 ul，输出 <u>…</u>，绝不插占位符（插了会把线画到字后面去）；
+    #   2) 线上方没有文字 → 真·填空横线：按原逻辑插入 "______"。
     for bx0, bx1, by in page_blanks(page):
         cand = [ln for ln in lines if abs(by - ln["y1"]) <= 5
                 and bx0 >= ln["x0"] - 45 and bx0 <= ln["x1"] + 12]
         if not cand:
             continue
         ln = max(cand, key=lambda x: x["x0"])          # 取最靠右的那段（线在它前面）
-        idx = next((i for i, (cx, _) in enumerate(ln["chars"]) if cx >= bx1 - 1),
+        hit = [c for c in ln["chars"]
+               if bx0 - 1 <= (c["x0"] + c["x1"]) / 2.0 <= bx1 + 1 and c["ch"].strip()]
+        if hit:
+            for c in hit:
+                c["ul"] = True
+            continue
+        idx = next((i for i, c in enumerate(ln["chars"]) if c["x0"] >= bx1 - 1),
                    len(ln["chars"]))
-        ln["chars"].insert(idx, (bx0, "______"))
+        ln["chars"].insert(idx, {"x0": bx0, "x1": bx1, "ch": "______", "ul": False})
 
     for ln in lines:
-        txt = "".join(c for _, c in ln["chars"])
+        chars = ln["chars"]
+        parts = []
+        for i, c in enumerate(chars):
+            if c["ul"] and (i == 0 or not chars[i - 1]["ul"]):
+                parts.append(UL_OPEN)
+            parts.append(c["ch"])
+            if c["ul"] and (i + 1 >= len(chars) or not chars[i + 1]["ul"]):
+                parts.append(UL_CLOSE)
+        txt = "".join(parts)
         if not txt.strip():
             continue
         push(ln["y1"] if anchor_bottom else ln["y0"],
@@ -284,16 +317,16 @@ def main():
                     collecting_material = False
                     appended = []
                     retracted = False
-                    cur["raw_rows"].append(clean_text(txt))
+                    cur["raw_rows"].append(clean_text(strip_ul(txt)))
                     continue
                 if collecting_material and not OPT_RE.match(txt):
-                    _add_material({"type": "text", "text": clean_text(txt), "page": pno + 1},
+                    _add_material({"type": "text", "text": clean_text(strip_ul(txt)), "page": pno + 1},
                                   collecting_kind)
-                    cur["raw_rows"].append(clean_text(txt))
+                    cur["raw_rows"].append(clean_text(strip_ul(txt)))
                     continue
                 collecting_material = False
                 line_parts.append(("text", txt))
-                cur and cur["raw_rows"].append(clean_text(txt))
+                cur and cur["raw_rows"].append(clean_text(strip_ul(txt)))
             if line_parts:
                 n0 = _sizes(cur)
                 _flush_line(cur, line_parts)
@@ -536,7 +569,7 @@ def assemble(parts):
         imgs = [v for k, v in blk if k == "img"]
         if not any(t.strip() for t in texts) and not imgs:
             continue
-        t = join_text(texts).strip()
+        t = strip_ul(join_text(texts)).strip()
         plain_parts.append((t or "") + ("[图]" * len(imgs)))
         if not texts or not t:
             for u in imgs:
@@ -551,14 +584,14 @@ def assemble(parts):
                 run.append(v.strip())
                 continue
             if run:
-                seg.append(html.escape(join_text(run)))
+                seg.append(_ul_html(join_text(run)))
                 run = []
             w, h = IMG_DIMS.get(v, (0, 0))
             seg.append('<img flag="tex" src="%s"%s />'
                        % (v, (' width="%d" height="%d"' % (w, h)) if w else ""))
         if run:
-            seg.append(html.escape(join_text(run)))
-        html_parts.append("<p>%s</p>" % "".join(seg))
+            seg.append(_ul_html(join_text(run)))
+        html_parts.append("<p>%s</p>" % "".join(seg).replace("</u><u>", ""))
     return "\n".join(plain_parts), "".join(html_parts)
 
 
@@ -591,7 +624,7 @@ def _fb_assemble(parts):
         imgs = [(v, w, h) for k, v, w, h in blk if k == "img"]
         if not any(t.strip() for t in texts) and not imgs:
             continue
-        t = join_text(texts).strip()
+        t = strip_ul(join_text(texts)).strip()
         plain_parts.append((t or "") + ("[图]" * len(imgs)))
         if not texts or not t:
             for u, w, h in imgs:
@@ -604,13 +637,13 @@ def _fb_assemble(parts):
             if k == "text":
                 run.append(v.strip()); continue
             if run:
-                seg.append(html.escape(join_text(run))); run = []
+                seg.append(_ul_html(join_text(run))); run = []
             flag = ' flag="tex"' if _is_formula(w, h) else ""
             seg.append('<img%s src="%s"%s />'
                        % (flag, v, (' width="%d" height="%d"' % (w, h)) if w else ""))
         if run:
-            seg.append(html.escape(join_text(run)))
-        html_parts.append("<p>%s</p>" % "".join(seg))
+            seg.append(_ul_html(join_text(run)))
+        html_parts.append("<p>%s</p>" % "".join(seg).replace("</u><u>", ""))
     return "\n".join(plain_parts), "".join(html_parts)
 
 
@@ -749,17 +782,17 @@ def main_fb(a, doc):
                     if line_parts:
                         flush_line(line_parts); line_parts = []
                     cur = {"no": int(m.group(1)), "page": pno + 1, "page_end": pno + 1,
-                           "stem_lines": [], "opts": [], "opt_open": False, "raw_rows": [clean_text(txt)]}
+                           "stem_lines": [], "opts": [], "opt_open": False, "raw_rows": [clean_text(strip_ul(txt))]}
                     qs.append(cur)
                     continue
                 if in_mat:
                     add_part("text", clean_text(txt))
                     if cur is not None:
-                        cur["raw_rows"].append(clean_text(txt))
+                        cur["raw_rows"].append(clean_text(strip_ul(txt)))
                     continue
                 line_parts.append(("text", txt, 0, 0))
                 if cur is not None:
-                    cur["raw_rows"].append(clean_text(txt))
+                    cur["raw_rows"].append(clean_text(strip_ul(txt)))
             if line_parts:
                 flush_line(line_parts)
         # 页尾若材料段还开着（资料分析材料跨页）保留 mat_paras 继续接下一页
