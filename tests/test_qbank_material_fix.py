@@ -413,13 +413,15 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         # 无材料的资料分析散题清零 → ziliao_no_material 13→0（原 13 道疑似材料题被删）。
         # 2026-12-21 恢复五套模考的资料分析题：100 题全部带材料且资料分析恒显示 →
         # with_material 7138→7238、shown_rule 4194→4294、shown_final 4504→4604，其余不变。
+        # 2026-12-26 录入 2024 黑龙江省考卷：新题 106–115 共 10 题全部带材料且资料分析恒显示 →
+        # with_material 7238→7248、shown_rule 4294→4304、shown_final 4604→4614，其余不变。
         c = self.counts
-        self.assertEqual(c["with_material"], 7238)
-        self.assertEqual(c["shown_rule"], 4294)
+        self.assertEqual(c["with_material"], 7248)
+        self.assertEqual(c["shown_rule"], 4304)
         self.assertEqual(c["hidden_rule"], 2944)
         self.assertEqual(c["review"], 310)
         self.assertEqual(c["hidden_final"], 2634)
-        self.assertEqual(c["shown_final"], 4604)
+        self.assertEqual(c["shown_final"], 4614)
         self.assertEqual(c["ziliao_no_material"], 0)
 
     def test_review_by_module(self):
@@ -500,6 +502,7 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         2026-12-20 段落编号全文匹配 + 篇章问法补全放行 18 题（含 2020 北京乡镇 2453232/2453234）→ 2634 / 4812。
         2026-12-20 导入四海资料分析 600 题（全部带材料、资料分析恒显示）→ 2634 / 5412。
         2026-12-21 恢复五套模考资料分析 100 题（全部带材料、资料分析恒显示）→ 2634 / 4604。
+        2026-12-26 录入 2024 黑龙江省考卷新题 106–115（10 题全部带材料、资料分析恒显示）→ 2634 / 4614。
         """
         flag1 = flag0_with_material = flag0_without_material = 0
         bad = []
@@ -518,9 +521,10 @@ class MaterialCountsOnRealBankTest(unittest.TestCase):
         self.assertEqual(bad, [])
         # 2026-12-20 资料分析清理：删掉 908 道带材料恒显示题 + 13 道无材料题 → 4504 / 20828
         # 2026-12-21 恢复五套模考资料分析 100 题（带材料恒显示）→ 4604 / 20828
+        # 2026-12-26 录入 2024 黑龙江省考卷新题 106–115（10 题带材料恒显示）→ 4614 / 20828
         self.assertEqual(flag1, 2634)
-        self.assertEqual(flag0_with_material, 4604)
-        self.assertEqual(flag0_without_material, 28066 - 2634 - 4604)
+        self.assertEqual(flag0_with_material, 4614)
+        self.assertEqual(flag0_without_material, 28076 - 2634 - 4614)
 
 
 class OptionBodyDedupTest(unittest.TestCase):
@@ -581,7 +585,7 @@ class FrontendVersionSyncTest(unittest.TestCase):
         html = INDEX_HTML.read_text(encoding="utf-8")
         js = APP_JS.read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261224a")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261226a")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
         self.assertIn("const APP_VER = '%s';" % meta, js)
 

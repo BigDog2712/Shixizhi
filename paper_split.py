@@ -742,6 +742,20 @@ def main_fb(a, doc):
                 in_mat = True
                 mat_paras = []
                 continue
+            # 2b) 无「（一）」标志词的资料分析文字材料：排在某题选项之后、段首缩进(x>55)的整行。
+            #     只认资料分析模块；跨页回到题目时选项行（B./C./D. 且 x<55）结束材料。
+            if not in_mat and cur is not None and cur.get("opt_open") and first_txt is not None \
+                    and first_txt["x"] > 55 and module_of(cur["no"]) == "资料分析" \
+                    and not OPT_RE.match(first_txt["text"]):
+                flush_para()
+                grp = {"after_q": cur["no"], "items": [], "page": pno + 1}
+                mat_groups.append(grp)
+                in_mat = True
+                mat_paras = []
+            elif in_mat and first_txt is not None and first_txt["x"] < 55 \
+                    and OPT_RE.match(first_txt["text"]):
+                flush_para()
+                in_mat = False
             # 3) 逐片段处理
             line_parts = []
             if in_mat:
