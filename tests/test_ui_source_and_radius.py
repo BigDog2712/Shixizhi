@@ -35,7 +35,7 @@ class MaterialImageRadiusTest(unittest.TestCase):
     def test_build_is_c(self):
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
         meta = re.search(r'<meta name="kg-app-ver" content="([^"]+)">', html).group(1)
-        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261230d")
+        self.assertEqual(meta, "shixizhi-1.0.0-preview.20261230f")
         self.assertEqual(set(re.findall(r"\?v=([0-9A-Za-z._-]+)", html)), {meta})
 
 
