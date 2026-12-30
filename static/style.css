@@ -417,6 +417,8 @@ tr:hover td{background:var(--surface-2)}
    整段话被拆成「…环比下降」/「0.3%」/「，同比」/「4.9%」这样的碎片。 */
 .material:has(> p > img:not([flag="tex"])){max-height:none;overflow:visible}
 .material:has(> p > img:not([flag="tex"])) img:not([flag="tex"]){max-width:100%;height:auto;display:block}
+/* 白底材料图 / 图表图统一圆角，和卡片外层圆角一致；公式小图除外（见下）。 */
+.material img:not([flag="tex"]){border-radius:var(--radius)}
 /* 行内公式贴着正文走：全局 img 的 2px 内边距 + 1px 边框是给图表用的，套在小公式上
    会让一句话里凭空多出 6px 空隙、还比正文低半行。 */
 img[flag="tex"]{padding:0;border:0;background:transparent;border-radius:0}
@@ -2204,6 +2206,21 @@ html[data-theme="dark"] .auth-mask{background:var(--app-bg)}
 .review-start-actions {display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-top:18px}
 .review-duration-field {min-width:150px}
 .review-start-actions .btn {min-height:42px}
+.review-scope-mode {margin:2px 0 8px}
+.scope-checks {display:flex;flex-wrap:wrap;gap:5px 4px;margin-bottom:8px}
+.scope-checks[hidden] {display:none}
+#review-scope-categories {max-height:96px;overflow-y:auto;padding-right:4px;scrollbar-width:thin}
+.scope-check {display:inline-flex;align-items:center;gap:4px;min-height:26px;max-width:100%;padding:2px 7px;border:1px solid var(--rule);border-radius:6px;background:var(--surface);color:var(--ink);font-size:.78rem;line-height:1.15;cursor:pointer}
+.scope-check:hover {border-color:var(--brand)}
+.scope-check:has(input:checked) {border-color:var(--brand);background:var(--brand-soft)}
+.scope-check:has(input:focus-visible) {outline:2px solid var(--brand);outline-offset:1px}
+.scope-check input {width:12px;height:12px;margin:0;flex:none;accent-color:var(--brand)}
+.scope-check span {min-width:0;overflow-wrap:anywhere}
+.scope-check small {margin-left:2px;font-size:.66rem;font-weight:500;color:var(--ink-3);opacity:.85}
+.scope-check em {flex:none;font-style:normal;font-size:.66rem;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.scope-check-all {font-weight:600}
+.review-scope-note {margin:0;font-size:.8rem;color:var(--ink-2)}
+@media(max-width:560px){.scope-checks {gap:4px}.scope-check {min-height:26px;padding:2px 6px;font-size:.76rem}}
 .session-progress.timed-review .pp-main {min-height:32px}
 .folio-study-metric small {font-size:.65em;font-weight:500;color:var(--folio-rail-muted)}
 .folio-study-progress {width:min(100%,7rem);height:3px;border-radius:4px;background:#ffffff36;overflow:hidden}
@@ -3351,3 +3368,23 @@ html[data-theme="dark"] [data-palette-swatch="gray-3"]{--brand:oklch(72% 0.025 2
   .tr-opt input[type="date"],.tr-opt input[type="number"]{min-height:40px}
   .tr-retry{min-height:44px}
 }
+
+/* ===== 管理页：应用更新 ===== */
+.upd-facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 14px;margin:4px 0 12px}
+.upd-facts > div {display:flex;flex-direction:column;gap:2px;min-width:0}
+.upd-facts span {font-size:.76rem;color:var(--ink-3)}
+.upd-facts b {font-size:.92rem;overflow-wrap:anywhere;color:var(--ink)}
+.upd-facts #upd-commit, .upd-facts #upd-checked {font-size:.85rem;color:var(--ink-2);overflow-wrap:anywhere}
+.upd-form {display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:end;margin-bottom:10px}
+.upd-form .fld {margin:0;min-width:0}
+.upd-form .fld[hidden] {display:none}
+.upd-actions {gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.upd-actions [hidden] {display:none}
+#upd-msg {margin:6px 0 0;overflow-wrap:anywhere}
+#upd-msg.bad {color:var(--bad)}
+.upd-progress {margin-top:10px}
+.upd-progress[hidden], .upd-log[hidden] {display:none}
+.upd-bar {height:6px;border-radius:var(--radius-pill);background:var(--paper-2);overflow:hidden;margin-bottom:5px}
+.upd-bar > i {display:block;height:100%;width:0;background:var(--brand);border-radius:inherit;transition:width .25s var(--ease)}
+.upd-log {margin:8px 0 0;padding:8px 10px;max-height:150px;overflow:auto;background:var(--paper-2);border-radius:var(--radius-sm);font-size:.76rem;line-height:1.5;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.upd-note {margin-top:10px}

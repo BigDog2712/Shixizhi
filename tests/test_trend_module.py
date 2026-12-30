@@ -32,7 +32,7 @@ APP_CSS = ROOT / "static" / "style.css"
 INDEX_HTML = ROOT / "static" / "index.html"
 CHANGELOG_MD = ROOT / "CHANGELOG.md"
 
-EXPECTED_VER = "shixizhi-1.0.0-preview.20261226a"
+EXPECTED_VER = "shixizhi-1.0.0-preview.20261230d"
 TREND_MODULES = ("判断推理", "言语理解与表达", "数量关系", "资料分析", "常识判断", "政治理论")
 ROUTE = "/api/stats/module-trend"
 SEQ_ROUTE = "/api/stats/module-trend-seq"
@@ -171,12 +171,12 @@ class TrendStaticContractTest(unittest.TestCase):
         for ln in body:
             self.assertTrue(ln.startswith(("新增：", "优化：", "修复：")),
                             "正文每行必须以新增 / 优化 / 修复开头：%r" % ln[:12])
-        self.assertTrue(any(ln.startswith("新增：") and "黑龙江省考" in ln for ln in body),
-                        "公告必须说明 2024 黑龙江省考整卷录入")
-        self.assertTrue(any(ln.startswith("修复：") and "资料分析" in ln and "勘误" in ln for ln in body),
-                        "公告必须说明资料分析材料漏显修复与题目勘误")
-        self.assertTrue(any(ln.startswith("优化：") and "考点" in ln for ln in body),
-                        "公告必须说明分类与考点归类优化")
+        self.assertTrue(any(ln.startswith("新增：") and "资料分析" in ln and "按材料 5 题" in ln for ln in body),
+                        "公告必须说明资料分析按组复习与计时时长调整")
+        self.assertTrue(any(ln.startswith("优化：") and "勾选" in ln for ln in body),
+                        "公告必须说明复习范围改为勾选多选")
+        self.assertTrue(any(ln.startswith("修复：") and "复习范围" in ln for ln in body),
+                        "公告必须说明复习范围统计口径修复")
         self.assertEqual(tail, "刷新页面即可生效。")
         for leaked in ("server.py", "app.js", "style.css", "module-trend", "SQL", "ROW_NUMBER"):
             self.assertNotIn(leaked, notes, "公告只写用户可感知的变化")

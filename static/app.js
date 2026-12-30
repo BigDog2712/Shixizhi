@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261226a';
+const APP_VER = 'shixizhi-1.0.0-preview.20261230d';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -169,6 +169,8 @@ async function POST(p, b) {
 }
 function onExpired() { setTok(''); showLogin('登录已失效，请重新登录'); }
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+/* 题头来源标签：地区未标注时只显示年份，不再露出占位问号；都缺才写「来源未标注」。 */
+const srcLabel = (o) => [o && o.region, o && o.year].map(x => String(x == null ? '' : x).trim()).filter(Boolean).join(' ') || '来源未标注';
 /* 选项正文：题库里部分选项的 label/html 就是字母本身（如 {"key":"A","label":"A","html":"A"}），
    左侧已有 <span class="k">A</span> 字母徽标，正文再显示一次会变成「A A」重复字母。
    这里当正文恰好等于选项 key 时留空，只保留左侧字母徽标。（纯显示修正，不碰判分） */
@@ -2671,30 +2673,35 @@ async function viewDashboard() {
 }
 
 /* ---------- review setup ---------- */
+const REVIEW_MINUTES = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60];
 function viewReviewSetup() {
+  const minsOpts = REVIEW_MINUTES.map(m => `<option value="${m}"${m === 10 ? ' selected' : ''}>${m} 分钟</option>`).join('');
   app.innerHTML = `<div class="folio workspace study-work">
     ${workspaceHead('开始复习', '按每日复习目标持续处理到期题，达标后仍可继续。', '#/', '总览')}
     <section class="card review-start-card">
       <h2>复习范围</h2>
-      <p class="sub">可按模块与大类缩小复习范围；选择「全部」时复习所有到期题。范围同时作用于下面的到期复习与错题复习。</p>
-      <div class="filters">
-        <div class="fld">模块<div class="study-picker" id="review-module-picker">
-          <button class="study-picker-trigger" type="button" aria-expanded="false">全部 <span>▾</span></button>
-          <div class="study-picker-menu" role="listbox"><button type="button" class="study-picker-option selected" data-value="">全部</button>${BOOT.modules.map(m=>`<button type="button" class="study-picker-option" data-value="${esc(m.module)}">${esc(m.module)} (${m.n})</button>`).join('')}</div>
-        </div></div>
-        <div class="fld">大类<div class="study-picker" id="review-category-picker">
-          <button class="study-picker-trigger" type="button" aria-expanded="false">全部大类 <span>▾</span></button>
-          <div class="study-picker-menu" role="listbox"></div>
-        </div></div>
+      <p class="sub">勾选范围（可多选，不勾选即全部）；资料分析按材料 5 题一组复习。范围同时作用于到期复习与错题复习。</p>
+      <div class="seg seg-sm review-scope-mode" role="group" aria-label="选择范围方式" id="review-scope-mode">
+        <button type="button" class="seg-btn on" data-scope-mode="module" aria-pressed="true">按模块</button>
+        <button type="button" class="seg-btn" data-scope-mode="category" aria-pressed="false">按大类</button>
       </div>
+      <div class="scope-checks" id="review-scope-modules" role="group" aria-label="勾选复习模块">
+        <label class="scope-check scope-check-all"><input type="checkbox" data-scope-all="1" checked><span>全部模块</span></label>
+        ${(BOOT.modules || []).map(m => `<label class="scope-check"><input type="checkbox" value="${esc(m.module)}"><span>${esc(m.module)}</span><em>${m.n}</em></label>`).join('')}
+      </div>
+      <div class="scope-checks" id="review-scope-categories" role="group" aria-label="勾选复习大类" hidden>
+        <label class="scope-check scope-check-all"><input type="checkbox" data-scope-all="1" checked><span>全部大类</span></label>
+        ${(BOOT.categories || []).map(c => `<label class="scope-check"><input type="checkbox" value="${esc(c.category)}"><span>${esc(c.category)}<small>${esc(c.module)}</small></span><em>${c.n}</em></label>`).join('')}
+      </div>
+      <p class="sub review-scope-note" id="review-scope-note">当前范围：全部模块</p>
     </section>
     <section class="card review-start-card">
       <h2>复习方式</h2>
-      <p class="sub">完整复习会持续加载今天到期的题，直到全部处理完。按时长复习会在时间结束时停止；按今日目标复习会处理每日目标尚未完成的题量。两种方式结束时，未处理的到期题仍保留在复习计划中。</p>
+      <p class="sub">完整复习会持续加载今天到期的题，直到全部处理完。按时长复习会在时间结束时停止（5 分钟起、最长 60 分钟）；按今日目标复习会处理每日目标尚未完成的题量。两种方式结束时，未处理的到期题仍保留在复习计划中。</p>
       <div class="review-start-actions">
         <button class="btn ok" id="review-full-start">完整复习到期题 ${uiIcon('arrow')}</button>
         <label class="fld review-duration-field">按时长复习
-          <select id="review-duration"><option value="30">30 分钟</option><option value="45">45 分钟</option><option value="60" selected>60 分钟</option><option value="90">90 分钟</option><option value="120">120 分钟</option></select>
+          <select id="review-duration">${minsOpts}</select>
         </label>
         <button class="btn" id="review-timed-start">开始计时复习 ${uiIcon('arrow')}</button>
         <button class="btn" id="review-target-start">按今日目标复习 ${uiIcon('arrow')}</button>
@@ -2708,43 +2715,58 @@ function viewReviewSetup() {
       <div class="review-start-actions">
         <button class="btn" id="review-wrong-start">错题复习（15 题一组）${uiIcon('arrow')}</button>
       </div>
-      <p class="sub" id="review-wrong-note">可先在上方选择模块与大类，再开始。</p>
+      <p class="sub" id="review-wrong-note">可先在上方勾选范围，再开始。</p>
     </section>
   </div>`;
-  /* 复习范围：模块 / 大类（与练习设置页同一套 study-picker 范式） */
-  let selectedModule = '', selectedCategory = '';
-  const catsFor = module => BOOT.categories.filter(x => !module || x.module === module);
-  const renderCategoryPicker = () => {
-    const picker = document.getElementById('review-category-picker');
-    const menu = picker.querySelector('.study-picker-menu');
-    const options = catsFor(selectedModule);
-    menu.innerHTML = '<button type="button" class="study-picker-option ' + (!selectedCategory ? 'selected' : '') + '" data-value="">全部大类</button>' + options.map(x => `<button type="button" class="study-picker-option ${x.category === selectedCategory ? 'selected' : ''}" data-value="${esc(x.category)}">${esc(x.category)} (${x.n})</button>`).join('');
-    picker.querySelector('.study-picker-trigger').innerHTML = `${esc(selectedCategory || '全部大类')} <span>▾</span>`;
-    menu.querySelectorAll('.study-picker-option').forEach(b => b.onclick = () => { selectedCategory = b.dataset.value; renderCategoryPicker(); picker.classList.remove('open'); picker.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false'); refreshPlan(); });
+  /* 复习范围：按模块 / 按大类两种方式，各自多选勾选（空 = 全部） */
+  const scopeState = { mode: 'module', module: new Set(), category: new Set() };
+  const scopeSet = () => scopeState[scopeState.mode];
+  const scopeLabel = () => {
+    const arr = [...scopeSet()];
+    return arr.length ? arr.join('、') : (scopeState.mode === 'module' ? '全部模块' : '全部大类');
   };
-  const modulePicker = document.getElementById('review-module-picker');
-  modulePicker.querySelectorAll('.study-picker-option').forEach(b => b.onclick = () => {
-    selectedModule = b.dataset.value; selectedCategory = '';
-    modulePicker.querySelector('.study-picker-trigger').innerHTML = `${esc(selectedModule || '全部')} <span>▾</span>`;
-    modulePicker.classList.remove('open'); modulePicker.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false');
-    renderCategoryPicker(); refreshPlan();
-  });
-  renderCategoryPicker();
-  document.querySelectorAll('.study-picker').forEach(picker => {
-    const trigger = picker.querySelector('.study-picker-trigger');
-    trigger.onclick = () => { const open = !picker.classList.contains('open'); document.querySelectorAll('.study-picker.open').forEach(x => { x.classList.remove('open'); x.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false'); }); picker.classList.toggle('open', open); trigger.setAttribute('aria-expanded', String(open)); };
-  });
-  document.querySelectorAll('.study-picker-trigger').forEach(btn => btn.onkeydown = e => { if (e.key === 'Escape') { const p = btn.closest('.study-picker'); p.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); btn.focus(); } });
-  if (!window.__kgPickerOutside) {
-    window.__kgPickerOutside = true;
-    document.addEventListener('click', e => {
-      if (e.target.closest('.study-picker')) return;
-      document.querySelectorAll('.study-picker.open').forEach(x => { x.classList.remove('open'); x.querySelector('.study-picker-trigger').setAttribute('aria-expanded', 'false'); });
+  const scopeParams = () => scopeState.mode === 'module'
+    ? { module: [...scopeState.module].join(','), category: '' }
+    : { module: '', category: [...scopeState.category].join(',') };
+  const scopeBox = () => document.getElementById(scopeState.mode === 'module' ? 'review-scope-modules' : 'review-scope-categories');
+  const syncScope = () => {
+    document.querySelectorAll('#review-scope-mode .seg-btn').forEach(b => {
+      const on = b.dataset.scopeMode === scopeState.mode;
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
     });
-  }
-  const begin = options => startSession(Object.assign({ mode: 'review', size: 500, module: selectedModule, category: selectedCategory }, options || {}));
+    const bm = document.getElementById('review-scope-modules'), bc = document.getElementById('review-scope-categories');
+    if (bm) bm.hidden = scopeState.mode !== 'module';
+    if (bc) bc.hidden = scopeState.mode !== 'category';
+    const box = scopeBox();
+    if (box) box.querySelectorAll('input[type=checkbox]').forEach(inp => {
+      if (inp.dataset.scopeAll) inp.checked = scopeSet().size === 0;
+      else inp.checked = scopeSet().has(inp.value);
+    });
+    const note = document.getElementById('review-scope-note');
+    if (note) note.textContent = '当前范围：' + scopeLabel();
+  };
+  [['module', 'review-scope-modules'], ['category', 'review-scope-categories']].forEach(([mode, id]) => {
+    const box = document.getElementById(id); if (!box) return;
+    box.addEventListener('change', e => {
+      const inp = e.target.closest('input[type=checkbox]'); if (!inp) return;
+      const set = scopeState[mode];
+      if (inp.dataset.scopeAll) { if (inp.checked) set.clear(); }
+      else if (inp.checked) set.add(inp.value);
+      else set.delete(inp.value);
+      syncScope(); refreshPlan();
+    });
+  });
+  document.querySelectorAll('#review-scope-mode .seg-btn').forEach(b => b.onclick = () => {
+    scopeState.mode = b.dataset.scopeMode; syncScope(); refreshPlan();
+  });
+  syncScope();
+  const begin = options => startSession(Object.assign({ mode: 'review', size: 500 }, scopeParams(), options || {}));
   document.getElementById('review-full-start').onclick = () => begin();
-  document.getElementById('review-timed-start').onclick = () => begin({ reviewMinutes: +document.getElementById('review-duration').value || 60 });
+  document.getElementById('review-timed-start').onclick = () => {
+    const raw = Math.round(+document.getElementById('review-duration').value || 10);
+    const mins = Math.min(60, Math.max(5, raw));
+    begin({ reviewMinutes: mins });
+  };
   document.getElementById('review-target-start').onclick = async () => {
     try {
       const plan = await API('/api/review/plan');
@@ -2765,13 +2787,11 @@ function viewReviewSetup() {
     btn.dataset.busy = '1';
     btn.disabled = true;
     try {
-      await startSession({
+      await startSession(Object.assign({
         mode: 'wrongreview',
         size: 15,
-        module: selectedModule,
-        category: selectedCategory,
         title: '错题复习',
-      });
+      }, scopeParams()));
     } finally {
       btn.dataset.busy = '';
       btn.disabled = false;
@@ -2780,18 +2800,18 @@ function viewReviewSetup() {
   // 读复习计划：带上当前范围，今日待复习与错题池都按范围统计。范围一变就重读。
   const refreshPlan = () => {
     const qs = new URLSearchParams();
-    if (selectedModule) qs.set('module', selectedModule);
-    if (selectedCategory) qs.set('category', selectedCategory);
+    const sp = scopeParams();
+    if (sp.module) qs.set('module', sp.module);
+    if (sp.category) qs.set('category', sp.category);
     const suffix = qs.toString() ? '?' + qs : '';
     API('/api/review/plan' + suffix).then(plan => {
       reviewPrefsFromPlan(plan);
       const note = document.getElementById('review-plan-note');
-      if (note) note.textContent = `今日待复习 ${Number(plan.today || 0).toLocaleString()} 题 · 今日目标 ${Number(plan.completed_today || 0).toLocaleString()} / ${Number((plan.review_settings || REVIEW_PREFS).daily_limit).toLocaleString()} 题（达标后仍可继续）`;
+      if (note) note.textContent = `当前范围今日待复习 ${Number(plan.today || 0).toLocaleString()} 题 · 今日目标 ${Number(plan.completed_today || 0).toLocaleString()} / ${Number((plan.review_settings || REVIEW_PREFS).daily_limit).toLocaleString()} 题（达标后仍可继续）`;
       const wrongNote = document.getElementById('review-wrong-note');
       if (wrongNote) {
-        const scopeName = selectedCategory || selectedModule || '全部';
         const pool = Number(plan.wrong_pool || 0);
-        wrongNote.textContent = `当前范围：${scopeName} · 错题池 ${pool.toLocaleString()} 题${pool ? '（每组抽 15 题）' : '，该范围内暂无做错过的题'}`;
+        wrongNote.textContent = `当前范围：${scopeLabel()} · 错题池 ${pool.toLocaleString()} 题${pool ? '（每组抽 15 题，资料分析按材料 5 题整组带出）' : '，该范围内暂无做错过的题'}`;
       }
     }).catch(() => {});
   };
@@ -2939,8 +2959,9 @@ function practiceScope(cfg) {
   const parts = [];
   if (cfg.kadian) parts.push(String(cfg.kadian).split('/').pop());
   else {
-    if (cfg.module) parts.push(cfg.module);
-    if (cfg.category) parts.push(cfg.category);
+    // 复习范围支持多选：逗号分隔的模块 / 大类在回溯里用顿号展示
+    if (cfg.module) parts.push(String(cfg.module).split(',').filter(Boolean).join('、'));
+    if (cfg.category) parts.push(String(cfg.category).split(',').filter(Boolean).join('、'));
   }
   if (cfg.ref) parts.push('材料组题');
   if (cfg.bank) parts.push((BOOT.qbanks || []).find(b => b.id === cfg.bank)?.name || cfg.bank);
@@ -3085,7 +3106,7 @@ async function startSession(cfg) {
     examMeta,
     examDeadline: examMeta ? Date.now() + Math.max(5, +examMeta.minutes || 120) * 60000 : 0,
     examPausedAt: 0,
-    reviewDurationMs: cfg.mode === 'review' && cfg.reviewMinutes ? Math.max(1, +cfg.reviewMinutes) * 60000 : 0,
+    reviewDurationMs: cfg.mode === 'review' && cfg.reviewMinutes ? Math.min(60, Math.max(5, Math.round(+cfg.reviewMinutes || 10))) * 60000 : 0,
     reviewTarget: cfg.mode === 'review' ? Math.max(0, Math.floor(+cfg.reviewTarget || 0)) : 0,
     reviewCount: 0, reviewPoolDone: false, reviewEnded: false,
     reviewCounted: new Set(),
@@ -3196,7 +3217,7 @@ function renderCard() {
   <div class="answer-viewport" id="answer-viewport" data-qid="${esc(String(c.id))}"><div class="answer-sheet" id="answer-sheet">
   <div class="qhead">
     <span class="tag">${esc(c.module)}/${esc(c.category)}</span>
-    <span class="tag">${esc(c.region || '?')} ${esc(c.year || '')}</span>
+    <span class="tag">${esc(srcLabel(c))}</span>
     <span class="tag" title="${esc(c.kadian || c.bank_label || '')}">${esc(((c.kadian || c.bank_label || '')).split('/').pop().slice(0, 22))}</span>
     <button class="qtool ${c.fav ? 'on' : ''}" id="t-mark" title="收藏后可在个人收藏中查看">${c.fav ? '★ 已收藏' : '☆ 收藏'}</button>
     <button class="qtool qtool-drop" id="t-drop" title="丢弃本题：不再出现在练习中，可在「真题浏览 → 已丢弃」里找回">🚫 丢弃</button>
@@ -6145,7 +6166,7 @@ function analysisPage(rows, filter, pos, ctx) {
     <article class="card">
       <div class="qhead">
         <span class="tag">${esc(c.module)}/${esc(c.category)}</span>
-        <span class="tag">${esc(c.region || '?')} ${esc(c.year || '')}</span>
+        <span class="tag">${esc(srcLabel(c))}</span>
         ${verdict}
         <span class="sub" style="margin:0">用时 ${fmtDur(r.ms)}</span>
       </div>
@@ -6736,7 +6757,7 @@ async function viewDetail(id, from) {
     backHref ? '' : '<button class="btn ghost" type="button" id="detail-back">返回上一页</button>')}
   <div class="qhead">
     <span class="tag">${esc(c.module)}/${esc(c.category)}</span>
-    <span class="tag">${esc(c.region)} ${esc(c.year)}</span>
+    <span class="tag">${esc(srcLabel(c))}</span>
     <span class="tag ${esc(s ? s.status : 'new')}">${{ new: '未学', learning: '学习中', review: '复习中' }[s ? s.status : 'new'] || ''}</span>
     <span class="tag">下次复习 ${s ? esc(s.due) : '—'}</span>
     ${d.dropped ? '<span class="tag dropped">🚫 已丢弃</span>' : ''}
@@ -6989,7 +7010,7 @@ async function viewDoubts() {
   ${res.rows.length ? res.rows.map(r => `<article class="workspace-panel doubt-item">
     <div class="qhead">
       <span class="tag">${esc(r.module)}/${esc(r.category)}</span>
-      <span class="tag">${esc(r.region)} ${esc(r.year)}</span>
+      <span class="tag">${esc(srcLabel(r))}</span>
       ${r.ds_status === 'resolved' ? '<span class="tag review">✓ 已复核</span>' : '<span class="tag learning">待复核</span>'}
       ${r.ds_updated ? `<span class="tag" title="${esc(r.ds_updated)}">⚑ ${agoIso(r.ds_updated)}</span>` : ''}
     </div>
@@ -7892,6 +7913,207 @@ async function initAdminSettings() {
   } catch (e) { root.textContent = '管理员数据加载失败：' + (e.message || e); }
 }
 
+/* ---------- 管理员：应用更新 ---------- */
+function initAdminUpdate() {
+  const card = document.getElementById('admin-update-card');
+  if (!card) return;
+  const $ = id => document.getElementById(id);
+  const sel = $('upd-source'), prefixField = $('upd-prefix-field'), prefixInp = $('upd-prefix');
+  const tokenInp = $('upd-token'), msgEl = $('upd-msg'), logEl = $('upd-log');
+  const progEl = $('upd-progress'), fillEl = $('upd-bar-fill'), progText = $('upd-progress-text');
+  const btnCheck = $('upd-check'), btnApply = $('upd-apply'), btnForce = $('upd-force'), btnRollback = $('upd-rollback');
+  const curEl = $('upd-cur'), latestEl = $('upd-latest'), commitEl = $('upd-commit'), checkedEl = $('upd-checked');
+  let status = null, pollTimer = null, inited = false, runningVersion = '', pinging = false;
+
+  const setMsg = (t, bad) => { if (!msgEl) return; msgEl.textContent = t || ''; msgEl.classList.toggle('bad', !!bad); };
+  const syncPrefix = () => { if (prefixField) prefixField.hidden = sel.value !== 'custom'; };
+  sel.onchange = syncPrefix;
+  const baseCfg = () => ({ source: sel.value, custom_prefix: prefixInp.value.trim() });
+  const withToken = o => { const t = tokenInp.value.trim(); if (t) o.gh_token = t; return o; };
+  // 更新接口需要服务端给的中文错误原文（全局 POST 只保留状态码），这里单独处理
+  const updPost = async (path, body) => {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({}, body || {}, { token: tok() })) });
+    let d = {}; try { d = await r.json(); } catch (e) {}
+    if (!r.ok) throw new Error(d.error || ('服务器返回 ' + r.status));
+    return d;
+  };
+
+  const showProgress = job => {
+    if (!job) return;
+    progEl.hidden = false;
+    const pct = Math.max(0, Math.min(100, Number(job.percent) || 0));
+    fillEl.style.width = pct + '%';
+    progText.textContent = (job.message || '') + ' · ' + pct + '%';
+    if (job.logs && job.logs.length > 1) {
+      logEl.hidden = false;
+      logEl.textContent = job.logs.slice(-14).join('\n');
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  };
+
+  const render = (d, syncCfg) => {
+    if (!d) return;
+    status = d;
+    curEl.textContent = d.current_version || '—';
+    const cfg = d.config || {};
+    if (!inited) {
+      sel.innerHTML = (cfg.sources || []).map(x => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
+      inited = true;
+    }
+    sel.value = cfg.source || 'auto';
+    prefixInp.value = cfg.custom_prefix || '';
+    syncPrefix();
+    tokenInp.placeholder = cfg.has_token ? '已保存 Token（留空保持原值）' : '未设置（可选，留空即可）';
+    const lc = d.last_check, st = d.state || {}, job = d.job || {};
+    if (lc && lc.ok && lc.latest) {
+      latestEl.textContent = lc.latest.version || '—';
+      const sha = lc.latest.sha ? lc.latest.sha.slice(0, 8) : '';
+      commitEl.textContent = lc.latest.message ? ((sha ? sha + ' · ' : '') + lc.latest.message) : (sha || '—');
+      checkedEl.textContent = lc.checked_at || '—';
+    } else if (lc && !lc.ok) {
+      latestEl.textContent = '—'; commitEl.textContent = '—'; checkedEl.textContent = lc.checked_at || '—';
+    } else {
+      latestEl.textContent = '—';
+      commitEl.textContent = st.commit ? ('当前同步提交 ' + st.commit.slice(0, 8)) : '尚未检查';
+      checkedEl.textContent = st.updated_at || '—';
+    }
+    const busy = !!job.running;
+    btnCheck.disabled = busy;
+    btnCheck.textContent = busy ? '更新进行中…' : '检查更新';
+    btnApply.hidden = !(!busy && lc && lc.ok && lc.has_update);
+    btnForce.hidden = !(!busy && lc && lc.ok && lc.newer_local);
+    btnRollback.hidden = !(!busy && (st.backups || []).length);
+    if ((st.backups || []).length) {
+      const b = st.backups[0];
+      btnRollback.title = `回滚到 ${b.from_version}（备份于 ${b.created_at}）`;
+    }
+    // 提示：任务进行中/失败/完成优先，其次检查结果
+    if (job.running || job.restarting) {
+      showProgress(job);
+      if (job.restarting) setMsg('更新完成，正在重启服务…');
+      else if (job.kind === 'rollback') setMsg('正在回滚，请勿关闭页面…');
+      else setMsg('正在更新，请勿关闭页面…');
+    } else if (job.phase === 'error') {
+      progEl.hidden = true;
+      setMsg('更新失败：' + (job.error || job.message || ''), true);
+    } else if (lc && lc.ok) {
+      if (lc.has_update) setMsg(`发现新版本 ${lc.latest.version}${lc.warning ? '（' + lc.warning + '）' : ''}：点「立即更新」拉取。`);
+      else if (lc.newer_local) setMsg(`仓库版本 ${lc.latest.version} 低于当前 ${lc.current_version}：本机可能有尚未发布的改动；如确要覆盖请用「强制覆盖」。`, true);
+      else setMsg(`当前已是最新版本（${lc.current_version || d.current_version}）${lc.warning ? ' · ' + lc.warning : ''}。`);
+    } else if (lc && lc.error) {
+      setMsg('检查失败：' + lc.error, true);
+    } else if (d.current_version) {
+      setMsg('尚未检查更新：选好更新源后点「检查更新」。');
+    }
+  };
+
+  const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  const startPing = oldVer => {
+    if (pinging) return;
+    pinging = true;
+    let sawDown = false, tries = 0;
+    setMsg('服务正在重启，等待新版本就绪…');
+    const tick = async () => {
+      tries++;
+      try {
+        const r = await fetch('/api/version?t=' + Date.now());
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d && d.version) {
+          if (sawDown || (oldVer && d.version !== oldVer)) { location.reload(); return; }
+        } else { sawDown = true; }
+      } catch (e) { sawDown = true; }
+      if (tries > 60) { pinging = false; setMsg('等待重启超时，请手动刷新页面确认版本。', true); return; }
+      setTimeout(tick, 1200);
+    };
+    setTimeout(tick, 1500);
+  };
+
+  const pollJob = () => {
+    stopPoll();
+    let fails = 0;
+    pollTimer = setInterval(async () => {
+      try {
+        const d = await API('/api/admin/update/status');
+        fails = 0;
+        render(d);
+        const job = d.job || {};
+        if (job.restarting) { stopPoll(); startPing(runningVersion || d.current_version); return; }
+        if (!job.running) stopPoll();
+      } catch (e) {
+        // 服务正在重启：接口短暂不可用，连续失败即转入版本探测
+        fails++;
+        if (fails >= 2) { stopPoll(); startPing(runningVersion); }
+      }
+    }, 1000);
+  };
+
+  btnCheck.onclick = async () => {
+    btnCheck.disabled = true;
+    setMsg('正在检查更新…');
+    try {
+      const res = await updPost('/api/admin/update/check', withToken(baseCfg()));
+      tokenInp.value = '';
+      const d = await API('/api/admin/update/status');
+      render(d, true);
+      if (!res.ok) setMsg('检查失败：' + (res.error || '未知错误'), true);
+      else if (res.has_update) setMsg(`发现新版本 ${res.latest.version}${res.warning ? '（' + res.warning + '）' : ''}：点「立即更新」拉取。`);
+      else if (res.newer_local) setMsg(`仓库版本 ${res.latest.version} 低于当前 ${res.current_version}：本机可能有尚未发布的改动；如确要覆盖请用「强制覆盖」。`, true);
+      else setMsg(`当前已是最新版本（${res.current_version}）${res.warning ? ' · ' + res.warning : ''}。`);
+    } catch (e) {
+      setMsg('检查失败：' + (e.message || e), true);
+      btnCheck.disabled = false;
+    }
+  };
+
+  const doApply = async force => {
+    const lc = status && status.last_check;
+    const v = (lc && lc.latest && lc.latest.version) || '';
+    const txt = force
+      ? `强制用仓库版本 ${v} 覆盖当前代码（${status.current_version}）？\n\n这会丢弃本机尚未发布的改动；账号数据与题库不受影响。`
+      : `确认更新到 ${v}？\n\n将下载仓库更新包、替换程序文件并自动重启服务，页面约有几秒短暂断线后自动刷新。账号数据与题库不受影响。`;
+    if (!confirm(txt)) return;
+    runningVersion = (status && status.current_version) || '';
+    try {
+      const r0 = await updPost('/api/admin/update/apply', withToken(Object.assign(baseCfg(), { force: !!force })));
+      tokenInp.value = '';
+      setMsg('更新任务已启动…');
+      progEl.hidden = false;
+      fillEl.style.width = '0%';
+      if (r0 && r0.job) showProgress(r0.job);
+      pollJob();
+    } catch (e) { setMsg('启动更新失败：' + (e.message || e), true); }
+  };
+  btnApply.onclick = () => doApply(false);
+  btnForce.onclick = () => doApply(true);
+
+  btnRollback.onclick = async () => {
+    const b = status && (status.state || {}).backups && status.state.backups[0];
+    if (!b) return;
+    if (!confirm(`确认回滚到 ${b.from_version}？\n\n将把程序文件恢复为该版本并重启服务；账号数据不变。`)) return;
+    runningVersion = (status && status.current_version) || '';
+    try {
+      const r0 = await updPost('/api/admin/update/rollback', {});
+      setMsg('正在回滚…');
+      progEl.hidden = false;
+      fillEl.style.width = '0%';
+      if (r0 && r0.job) showProgress(r0.job);
+      pollJob();
+    } catch (e) { setMsg('启动回滚失败：' + (e.message || e), true); }
+  };
+
+  (async () => {
+    try {
+      const d = await API('/api/admin/update/status');
+      render(d, true);
+      const job = d.job || {};
+      if (job.running) { runningVersion = d.current_version || ''; pollJob(); }
+    } catch (e) {
+      setMsg('读取更新状态失败：' + (e.message || e), true);
+    }
+  })();
+}
+
 /* ---------- settings ---------- */
 async function viewSettings() {
   const routeHash = location.hash;
@@ -8107,6 +8329,34 @@ async function viewSettings() {
     </div>
     <div id="admin-backup-list" style="margin-top:12px">加载中…</div>
   </div>
+  <div class="card" style="max-width:900px;margin-top:16px" id="admin-update-card">
+    <h2 style="margin-top:0">管理员：应用更新</h2>
+    <p class="sub">从 GitHub 仓库 <code>BigDog2712/Shixizhi</code> 检查最新版本并直接更新：只替换程序文件与静态资源，账号库（data/）与题库（kaogong.db）不会被改动；更新完成后服务自动重启，页面会短暂断线后自动刷新。</p>
+    <div class="upd-facts">
+      <div><span>当前版本</span><b id="upd-cur">—</b></div>
+      <div><span>最新版本</span><b id="upd-latest">—</b></div>
+      <div><span>仓库提交</span><span id="upd-commit">—</span></div>
+      <div><span>检查 / 同步时间</span><span id="upd-checked">—</span></div>
+    </div>
+    <div class="upd-form">
+      <label class="fld">更新源<select id="upd-source"></select></label>
+      <label class="fld" id="upd-prefix-field">自定义镜像前缀<input id="upd-prefix" placeholder="https://gh-proxy.com/"></label>
+      <label class="fld">GitHub Token（可选）<input id="upd-token" type="password" autocomplete="new-password" placeholder="留空保持原值"></label>
+    </div>
+    <div class="row upd-actions">
+      <button class="btn" id="upd-check" type="button">检查更新</button>
+      <button class="btn ok" id="upd-apply" type="button" hidden>立即更新</button>
+      <button class="btn danger" id="upd-force" type="button" hidden>强制覆盖</button>
+      <button class="btn ghost" id="upd-rollback" type="button" hidden>回滚到上一版本</button>
+    </div>
+    <p class="sub" id="upd-msg"></p>
+    <div class="upd-progress" id="upd-progress" hidden>
+      <div class="upd-bar"><i id="upd-bar-fill"></i></div>
+      <span class="sub" id="upd-progress-text"></span>
+    </div>
+    <pre class="upd-log" id="upd-log" hidden></pre>
+    <p class="sub upd-note">更新包为仓库归档 zip，逐文件比对后只写入有差异的文件；旧文件备份在 <code>data/update/backups/</code>，校验失败会自动回滚，也可手动回滚到上一版本。接口限流时可填一个只读 GitHub Token。</p>
+  </div>
   <div class="card" style="max-width:900px;margin-top:16px">
     <h2 style="margin-top:0">管理员：导入整卷试卷</h2>
     <p class="sub" style="margin:0 0 12px">上传一份试卷 JSON（含 paper 与 items），题目写入题库、卷序写入 <code>paper_items</code>，之后「模拟考试 → 整卷真题」就能直接选到这份卷。重复导入同一份卷子不会产生重复题（按题干认领已有题目）。格式见仓库根目录 <code>docs/试卷导入格式.md</code>。</p>
@@ -8209,7 +8459,7 @@ async function viewSettings() {
   const nfb = document.getElementById('st-navfit');
   nfb.setAttribute('aria-checked', String(isNavFit()));
   nfb.onclick = () => setNavFit(!isNavFit());
-  if (ME && ME.role === 'admin') initAdminSettings();
+  if (ME && ME.role === 'admin') { initAdminSettings(); initAdminUpdate(); }
   initUserBackupSettings();
   try { renderTeacherBox(); } catch (e) { }   // 陪伴者督导：读我已绑定的陪伴者
   const goalInput = document.getElementById('st-goal');

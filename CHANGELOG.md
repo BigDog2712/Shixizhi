@@ -5,6 +5,29 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)：`主版本.次版本.修订号`。
 本文件记录每个版本的**用户可感知变化**、**问题根因**与**升级注意事项**。
 
+## re1.3.9 — 2026-12-30
+
+### 新增 / 优化 / 修复（构建号 shixizhi-1.0.0-preview.20261230d）：资料分析按组复习、复习范围勾选多选与计时时长调整
+
+```text
+新增：资料分析复习按材料 5 题整组出题，同一材料整组连续复习，计时复习可选择 5 至 60 分钟；管理员可在设置页检查并一键更新到 GitHub 仓库最新版本，自动校验、备份并重启生效。
+优化：复习范围改为按模块或按大类勾选多选，勾选项紧凑排列，今日待复习与错题池数量同步按所选范围统计。
+修复：选择复习范围后，今日待复习数量仍按全库统计、与当前范围不一致的问题已修复；未标注地区的题目题头不再显示问号，材料图片与图表统一为圆角。
+刷新页面即可生效。
+```
+
+- **资料分析按组复习**：`server.py` 新增 `zlfx_expand_review_groups()`，在 `/api/next?mode=review` 与 `mode=wrongreview` 抽题后调用：命中资料分析某材料组任意一题时，把同材料 5 题按组内顺序整组带出；仅当整组 5 题都在本次范围且未被丢弃时展开，范围外/非 5 题旧组仍按单题。到期复习对组内今天已复习过的题不再重复塞回（`skip_done_today=True`），计时复习半组到点后下一轮只补剩余题。整组题序连续、组内按 `q.id` 升序，与练习新题的 `zlfx_pick_group_rows()` 口径一致。
+- **复习范围勾选多选**：`build_where()` 的 `module` / `category` 支持逗号分隔多值（`IN`，单值仍走 `=`，兼容旧调用）；复习设置页把两个下拉改为「按模块 / 按大类」二选一切换 + 紧凑标签式小勾选框（`#review-scope-mode` / `#review-scope-modules` / `#review-scope-categories`，勾选即多选、不勾选为全部）；标签高 26px、字号 .78rem、12px 复选框，大类列表（29 项）限高 96px 内滚动，不占整屏，四类开始入口（完整、计时、今日目标、错题复习）与 `/api/review/plan` 均带同一份范围。
+- **计时复习时长**：`#review-duration` 选项改为 5/10/15/20/25/30/35/40/45/50/55/60 分钟（默认 10）；`startSession()` 对 `reviewMinutes` 夹取 5–60。
+- **范围统计修复**：`/api/review/plan` 的 `today`（今日待复习）此前未按 module/category 过滤；现与 `/api/next?mode=review` 同口径按所选范围统计（`JOIN qdb.questions q` + 同一 `cond`），`wrong_pool` 复用同一份范围条件。
+- **题头来源标签**：600 道 2026 年题目（资料分析材料图等新卷）`questions.region` 为空，题头此前用 `c.region || '?'` 兜底显示成「？ 2026」。现在新增 `srcLabel()`，地区为空时只显示年份，两者都没有才写「来源未标注」；练习、回看、详情与疑点列表四处同步（题库未改动）。
+- **材料图片圆角**：资料分析的整图材料（如 `zlfx-mat-*.webp`）在 `.material:has(> p > img:not([flag="tex"]))` 下 `overflow:visible`，图片本身无圆角，白底大图在深色主题里是直角方块。现给 `.material img:not([flag="tex"])` 加 `border-radius:var(--radius)`（14px，与 `.card` 一致），行内公式小图仍为 0。
+- **应用自更新（管理页）**：新增 `tools/update/updater.py`（零依赖）：按更新源链（自动=gh-proxy 镜像→GitHub 官方→ghproxy.net/codeload/jsDelivr；可选 GitHub 官方 / gh-proxy / 自定义 https 镜像前缀 + 可选只读 GitHub Token）读最新提交与版本号；下载仓库归档 zip，逐文件按 git blob sha 与本地比对，只写有差异的文件；`data/`、`dev-data/`、`kaogong.db`、`ai-analysis.json.gz`、`.git/`、缓存与日志一律跳过；覆盖前把旧文件备份到 `data/update/backups/<id>/`，校验（版本号一致 + `server.py` 可编译）失败自动回滚；删除只针对上一版清单里已有、新归档里没有的路径（首次更新不删文件）；支持手动回滚到上一版本。
+- **服务端接口与自重启**：`GET /api/version`（重启探针）；`GET /api/admin/update/status`、`POST /api/admin/update/{config,check,apply,rollback}` 均 `need_admin`；`apply/rollback` 后台任务带阶段/百分比/日志，完成后 `_restart_soon()` 停 `serve_forever`，`main()` 以 `os.execv` 原地重启（Windows 另起进程退出；`KAOGONG_UPDATE_NO_RESTART=1` 只更新不重启，供本地与测试）；状态/配置存 `data/update/`（本地 `dev-data/update/`），GitHub Token 用独立字段 `gh_token` 且只回 `has_token`。
+- **管理页卡片**：设置 → 管理新增「应用更新」：当前/最新版本、仓库提交、更新源/自定义镜像/Token、检查更新、立即更新（确认后进度条 + 日志，重启阶段轮询 `/api/version` 就绪后自动刷新）、本地版本高于仓库时改出「强制覆盖」、有备份时可「回滚到上一版本」。
+- **测试**：`tests/test_update_feature.py`（本地假镜像 HTTP 服务，覆盖检查/应用/保护/删除/回滚/失败自动回滚/强制覆盖/同版本新提交/接口 401 兜底 + 服务端与前端静态契约）；无头浏览器探针验证管理页更新卡片交互 18 项。
+- **测试**：`tests/test_review_strategy.py` 新增（多选 `build_where`、`zlfx_expand_review_groups` 整组/范围/已做今日跳过、`/api/review/plan` 范围计数）；无头 Chrome 探针验证复习设置页勾选交互与 5–60 分钟选项。
+
 ## re1.3.8 — 2026-12-26
 
 ### 新增 / 优化 / 修复（构建号 shixizhi-1.0.0-preview.20261226a）：录入 2024 黑龙江省考行测整卷并补齐答案解析

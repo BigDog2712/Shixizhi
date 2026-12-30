@@ -6,13 +6,14 @@
 """考公间隔重复系统 - 零依赖后端 (Python 标准库)
 启动:  python server.py    然后浏览器打开 http://127.0.0.1:8300
 """
-import os, re, sys, json, gzip, shutil, sqlite3, datetime, mimetypes, urllib.parse, threading, email.utils, hashlib, secrets, time, base64
+import os, re, sys, json, gzip, shutil, sqlite3, datetime, mimetypes, urllib.parse, threading, email.utils, hashlib, secrets, time, base64, subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from tools.migration import sm2
 from tools.migration import migrate_v2
+from tools.update import updater as update_mod
 import paper_import
 
 # ---------- 多用户（纯本地身份标识，最多 3 个账号） ----------
@@ -394,6 +395,148 @@ mimetypes.add_type("image/webp", ".webp")
 
 _Q_TOTAL = None               # 题库总题数缓存
 _LOCK = threading.RLock()      # 进程内写串行：绝不让两条连接同时写 users.db
+
+# ---------- 应用自更新（管理页一键拉取 GitHub 最新版本） ----------
+# 运行数据放在用户库同级目录（线上 data/update、本地 dev-data/update）：不随仓库发布，
+# 也不会被更新覆盖（更新器跳过 data/ 与 dev-data/）。
+UPDATE_DIR = os.path.join(os.path.dirname(USERS_DB_PATH) or HERE, "update")
+_UPDATE_JOB_LOCK = threading.Lock()
+_UPDATE_JOB = {"running": False}
+
+
+def _update_engine():
+    """按已保存的配置构造更新器（每次现读配置，保存后立即生效）。"""
+    cfg = update_mod.load_config(UPDATE_DIR)
+    return update_mod.Updater(HERE, UPDATE_DIR, **cfg)
+
+
+def _update_cfg_from_payload(payload):
+    """把管理页提交的源设置并入已存配置并落盘；token 留空表示保持原值。"""
+    cfg = update_mod.load_config(UPDATE_DIR)
+    changed = False
+    if payload.get("source") in update_mod.SOURCES and payload.get("source") != cfg["source"]:
+        cfg["source"] = payload["source"]
+        changed = True
+    if "custom_prefix" in payload:
+        v = str(payload.get("custom_prefix") or "").strip()
+        if v != cfg["custom_prefix"]:
+            cfg["custom_prefix"] = v
+            changed = True
+    # 注意：payload["token"] 是本站登录令牌（全局 POST 自动附带），GitHub Token 用独立字段 gh_token
+    if payload.get("clear_gh_token"):
+        if cfg["token"]:
+            cfg["token"] = ""
+            changed = True
+    elif payload.get("gh_token"):
+        v = str(payload.get("gh_token")).strip()
+        if v != cfg["token"]:
+            cfg["token"] = v
+            changed = True
+    if cfg["source"] == "custom":
+        cfg["custom_prefix"] = update_mod.validate_prefix(cfg["custom_prefix"])
+    if changed:
+        update_mod.save_config(UPDATE_DIR, cfg)
+    return cfg
+
+
+def _update_job_snapshot():
+    with _UPDATE_JOB_LOCK:
+        return json.loads(json.dumps(_UPDATE_JOB, ensure_ascii=False))
+
+
+def _update_job_push(phase, percent, message, extra=None):
+    with _UPDATE_JOB_LOCK:
+        _UPDATE_JOB["phase"] = phase
+        _UPDATE_JOB["percent"] = max(0, min(100, int(percent)))
+        if message:
+            _UPDATE_JOB["message"] = message
+            logs = _UPDATE_JOB.setdefault("logs", [])
+            if not logs or logs[-1] != message:
+                logs.append(message)
+                del logs[:-40]
+        if extra and isinstance(extra, dict):
+            _UPDATE_JOB.setdefault("extra", {}).update(extra)
+
+
+def _update_job_start(kind, force=False):
+    """启动后台更新/回滚任务；已有任务在跑返回 False。"""
+    global _UPDATE_JOB
+    with _UPDATE_JOB_LOCK:
+        if _UPDATE_JOB.get("running"):
+            return False
+        _UPDATE_JOB = {
+            "running": True, "kind": kind, "phase": "start", "percent": 0,
+            "message": "准备中…", "logs": [], "error": "", "result": None,
+            "restarting": False, "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "finished_at": "",
+        }
+    threading.Thread(target=_update_job_run, args=(kind, force), daemon=True).start()
+    return True
+
+
+def _update_job_run(kind, force):
+    global _UPDATE_JOB
+    try:
+        eng = _update_engine()
+        if kind == "apply":
+            result = eng.apply(force=force, progress=_update_job_push)
+        else:
+            result = eng.rollback(progress=_update_job_push)
+        with _UPDATE_JOB_LOCK:
+            _UPDATE_JOB["result"] = result
+            _UPDATE_JOB["percent"] = 100
+        if os.environ.get("KAOGONG_UPDATE_NO_RESTART") == "1":
+            _update_job_push("done", 100, "任务完成（当前环境已禁止自动重启，请手动重启服务生效）")
+            with _UPDATE_JOB_LOCK:
+                _UPDATE_JOB["running"] = False
+                _UPDATE_JOB["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            return
+        _update_job_push("restarting", 100, "文件已就绪，正在重启服务…")
+        with _UPDATE_JOB_LOCK:
+            _UPDATE_JOB["restarting"] = True
+        _restart_soon(1.2)
+    except Exception as e:
+        msg = str(e) if isinstance(e, update_mod.UpdateError) else ("%s: %s" % (type(e).__name__, e))
+        _update_job_push("error", 0, "失败：" + msg)
+        with _UPDATE_JOB_LOCK:
+            _UPDATE_JOB["error"] = msg
+            _UPDATE_JOB["running"] = False
+            _UPDATE_JOB["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+_RESTART_REQUESTED = False
+_SERVER = None
+
+
+def _restart_soon(delay=1.0):
+    """延时停掉 HTTP 循环，由 main() 原地重启进程（DAO 已写完数据，不丢状态）。"""
+    global _RESTART_REQUESTED
+    _RESTART_REQUESTED = True
+
+    def _kick():
+        time.sleep(delay)
+        srv = _SERVER
+        try:
+            if srv is not None:
+                srv.shutdown()
+        except Exception as e:
+            print("[update] 停止服务失败：%s" % e)
+
+    threading.Thread(target=_kick, daemon=True).start()
+
+
+def _reexec_server():
+    """重启用新代码：POSIX 用 execv 保留进程；Windows 另起进程后退出。"""
+    argv = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    if os.name == "nt":
+        subprocess.Popen(argv, cwd=HERE, close_fds=True)
+        os._exit(0)
+    os.execv(sys.executable, argv)
 _conn_local = threading.local()  # 当前请求借到的那条连接
 
 def _new_conn():
@@ -1915,9 +2058,9 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：2024 年黑龙江省考《行测》（网友回忆版）120 道题已完整录入题库，全部补齐正确答案、全站正确率与逐题解析，新增的 10 道资料分析题配套文字材料与解析配图，练习、模考与错题复习均可直接使用。\n"
-"优化：本卷题目按模块、细分题型与考点归类，配图同步入库，按分类筛选与整卷模拟更完整。\n"
-"修复：资料分析中不带段落标志词的文字材料不再漏显，另有 21 道题的题干、选项与解析文字按原卷完成勘误。\n"
+APP_RELEASE_NOTES = ("新增：资料分析复习按材料 5 题整组出题，同一材料整组连续复习，计时复习可选择 5 至 60 分钟；管理员可在设置页检查并一键更新到 GitHub 仓库最新版本，自动校验、备份并重启生效。\n"
+"优化：复习范围改为按模块或按大类勾选多选，勾选项紧凑排列，今日待复习与错题池数量同步按所选范围统计。\n"
+"修复：选择复习范围后，今日待复习数量仍按全库统计、与当前范围不一致的问题已修复；未标注地区的题目题头不再显示问号，材料图片与图表统一为圆角。\n"
 "刷新页面即可生效。")
 
 
@@ -2740,10 +2883,17 @@ def _kadian_is_exact(kadian):
 
 def build_where(module, category, kadian, exact_kadian=False):
     cond, args = [], []
-    if module:
-        cond.append("q.module=?"); args.append(module)
-    if category:
-        cond.append("q.category=?"); args.append(category)
+    # 范围多选：module / category 可传逗号分隔值（兼容旧单值），去空、去重、保序
+    mods = list(dict.fromkeys(x.strip() for x in str(module or "").split(",") if x.strip()))
+    if len(mods) == 1:
+        cond.append("q.module=?"); args.append(mods[0])
+    elif mods:
+        cond.append("q.module IN (%s)" % ",".join("?" * len(mods))); args.extend(mods)
+    cats = list(dict.fromkeys(x.strip() for x in str(category or "").split(",") if x.strip()))
+    if len(cats) == 1:
+        cond.append("q.category=?"); args.append(cats[0])
+    elif cats:
+        cond.append("q.category IN (%s)" % ",".join("?" * len(cats))); args.extend(cats)
     if kadian:
         # 混合口径（exact_kadian=True 的入口，即 /api/browse）：
         #   - 传进来的是库中存在的完整考点值（考点导航/薄弱考点点进来）→ 精确匹配，
@@ -2819,6 +2969,53 @@ def zlfx_pick_group_rows(uid, size, cond="", bank_clause="", exclude_qids=None,
     for g in refs:
         out += q_all(f"""SELECT q.* {J} WHERE q.material_ref=?{extra}{ex_sql}
                          ORDER BY q.id""", (uid, g["ref"]))
+    return out
+
+
+def zlfx_expand_review_groups(uid, rows, size, cond="", cond_args=(), skip_done_today=False):
+    """资料分析复习按「同一材料 5 题一组」整组带出。
+
+    到期池（或错题池）命中的是某材料组里的任意一题时，把同材料整组 5 题按组内顺序
+    一起排进本轮队列，避免同一篇材料被拆散到多轮、每次都要重新读材料。
+      · 只有整组 5 题都满足本次范围/丢弃等 cond 条件时才整组带出（成员查询恰 5 行），
+        范围外、已丢弃、或本身不是 5 题的旧组一律按普通单题处理；
+      · skip_done_today=True（到期复习）时，组内今天已经复习过的题不再重复塞回队列，
+        这样计时复习做到半组时间到，下一轮只补剩下的题，不会从头再来；
+      · 按原排序逐条走，命中组时整组接在当前位置；总数接近 size 时不再塞新组（不拆组）。
+    """
+    if not rows:
+        return rows
+    out, tried, expanded = [], set(), set()
+    n = max(1, int(size or len(rows)))
+    td = today()
+    for r in rows:
+        if len(out) >= n:
+            break
+        ref = str(r["material_ref"] or "") if "material_ref" in r.keys() else ""
+        is_zlfx = (r["module"] == ZLFX_MODULE and ref and (r["material"] or ""))
+        if is_zlfx:
+            if ref in expanded:
+                continue
+            if ref not in tried:
+                tried.add(ref)
+                members = q_all(f"""SELECT q.*, s.status srs_status, s.interval srs_interval,
+                                           s.repetitions srs_repetitions, s.ease srs_ease,
+                                           s.lapses srs_lapses, s.last_review srs_last_review
+                                    FROM qdb.questions q LEFT JOIN srs s ON s.qid=q.qid AND s.user_id=?
+                                    WHERE q.material_ref=? AND q.module='资料分析'
+                                      AND IFNULL(q.material,'')<>''{cond}
+                                    ORDER BY q.id""", (uid, ref, *(cond_args or ())))
+                if len(members) == ZLFX_GROUP_SIZE:
+                    if skip_done_today:
+                        members = [m for m in members
+                                   if str(m["srs_last_review"] or "")[:10] != td]
+                    if members:
+                        if out and len(out) + len(members) > n:
+                            break
+                        expanded.add(ref)
+                        out.extend(members)
+                        continue
+        out.append(r)
     return out
 
 
@@ -3407,6 +3604,10 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/ops/api/"):
             return self.ops_api(path[len("/ops/api/"):], g)
 
+        if path == "/api/version":
+            # 轻量版本探针：更新重启后前端轮询它判断新进程是否已就绪
+            return self._send(200, {"ok": True, "version": app_ver(), "ts": int(time.time())},
+                              extra={"Cache-Control": "no-store"})
         if path == "/favicon.ico":
             return self._send(200, b"", "image/x-icon")
         if path == "/sw.js":
@@ -3558,6 +3759,11 @@ class Handler(BaseHTTPRequestHandler):
             "/api/announcement": self.api_announcement,
             "/api/announcement/read": self.api_announcement_read,
             "/api/admin/announcement": self.api_admin_announcement,
+            # 管理员：应用更新（拉取 GitHub 最新版本 → 替换代码 → 自动重启）
+            "/api/admin/update/config": self.api_admin_update_config,
+            "/api/admin/update/check": self.api_admin_update_check,
+            "/api/admin/update/apply": self.api_admin_update_apply,
+            "/api/admin/update/rollback": self.api_admin_update_rollback,
         }
         fn = routes.get(path)
         if fn:
@@ -3645,6 +3851,10 @@ class Handler(BaseHTTPRequestHandler):
             unborrow()
 
     def api(self, path, g):
+        # 管理员：应用更新状态（含后台任务进度）；放在带异常包裹的 API 主干里，未登录/非管理员返回 401/403
+        if path == "/api/admin/update/status":
+            need_admin(g("token"))
+            return self._send(200, self._update_status_payload())
         # 完整数据备份（导出）
         if path == "/api/export/mydata":
             return self.api_export_mydata({"token": g("token")})
@@ -4218,6 +4428,8 @@ class Handler(BaseHTTPRequestHandler):
                                 WHERE s.wrong>0{cond}
                                 ORDER BY s.wrong DESC, s.due ASC, s.ease ASC LIMIT ?""",
                              (uid, *args, size))
+                # 资料分析错题按材料 5 题整组带出，整组题序连续；范围外/已丢弃不扩。
+                rows = zlfx_expand_review_groups(uid, rows, size, cond, args)
             elif mode == "review":
                 # 2026-11-30：每日复习「目标」不再是硬上限 —— 达到目标后仍可继续复习，
                 # 因此这里不按 daily_limit 截断题量，目标只用于总览进度与提示文案。
@@ -4243,6 +4455,9 @@ class Handler(BaseHTTPRequestHandler):
                                          COALESCE(s.interval,0) ASC,
                                          s.due ASC,
                                          s.ease ASC LIMIT ?""", (uid, today(), today(), *args, today(), size))
+                # 资料分析复习按材料 5 题一组：到期池命中组内任一题就把同组未做题整组带出
+                # （组内今天已复习过的不重复塞回，计时复习半组到点后下一轮只补剩余题）。
+                rows = zlfx_expand_review_groups(uid, rows, size, cond, args, skip_done_today=True)
             elif mode == "mix":
                 # 重复练习题优先：答错 > 遗忘(lapses) > 到期复习（此池不受 exclude 限制，刚做错的也能立刻重练）；
                 # 新题仅作补充，且排除近期已练过的，避免无意义重复。
@@ -6058,10 +6273,13 @@ class Handler(BaseHTTPRequestHandler):
                         GROUP BY due""", (uid, t))
         # 与 /api/next?mode=review 完全同口径：到期（due<=today）且今天还没复习过。
         # 少了后半句会让总览「今日待复习」把刚复习完的题继续算进去，和实际可抽池对不上。
-        today_n = q_one(f"""SELECT COUNT(*) n FROM srs
-                            WHERE user_id=? AND {LIVE} AND due<=?
-                              AND IFNULL(date(last_review),'')<>?""",
-                        (uid, t, t))["n"]
+        # 范围条件先算：今日待复习与错题池都按同一份模块 / 大类多选范围统计
+        cond, cond_args = build_where(p.get("module"), p.get("category"), None)
+        cond += discard_filter(uid)          # 与 /api/next 一致：被丢弃的题不参与抽题，也不计入池
+        today_n = q_one(f"""SELECT COUNT(*) n FROM srs s JOIN qdb.questions q ON q.qid=s.qid
+                            WHERE s.user_id=? AND {srs_live('s')} AND s.due<=?
+                              AND IFNULL(date(s.last_review),'')<>?{cond}""",
+                        (uid, t, t, *cond_args))["n"]
         plan = {r["due"]: r["n"] for r in rows}
         review_cfg = review_preferences(uid)
         completed_today = q_one("""SELECT COUNT(*) n FROM practice_items it
@@ -6073,9 +6291,7 @@ class Handler(BaseHTTPRequestHandler):
                                     AND it.graded_at IS NOT NULL AND IFNULL(it.dropped,0)=0
                                     AND (gp.mode<>'exam' OR TRIM(IFNULL(it.choice,''))<>'')""", (uid, t))["n"]
         # 错题复习池：所有做错过的题（s.wrong>0，含已掌握 cleared），与 /api/next?mode=wrongreview 同口径；
-        # 可带 module / category 缩小范围，供复习设置页提示「当前范围有多少题」。
-        cond, cond_args = build_where(p.get("module"), p.get("category"), None)
-        cond += discard_filter(uid)          # 与 /api/next 一致：被丢弃的题不参与抽题，也不计入池
+        # 可带 module / category（支持逗号多选）缩小范围，供复习设置页提示「当前范围有多少题」。
         wrong_pool = q_one(f"""SELECT COUNT(*) n FROM qdb.questions q
                                JOIN srs s ON s.qid=q.qid AND s.user_id=?
                                WHERE s.wrong>0{cond}""", (uid, *cond_args))["n"]
@@ -6711,6 +6927,49 @@ class Handler(BaseHTTPRequestHandler):
             set_setting("announcement_current", json.dumps(announcement, ensure_ascii=False))
             db().commit()
         return self._send(200, {"ok": True, "announcement": announcement})
+
+    # ---------- 管理员：应用更新 ----------
+    def _update_status_payload(self):
+        data = _update_engine().status(app_ver())
+        data["job"] = _update_job_snapshot()
+        data["update_dir"] = UPDATE_DIR
+        return data
+
+    def api_admin_update_config(self, p):
+        need_admin(p.get("token"))
+        try:
+            cfg = _update_cfg_from_payload(p)
+        except update_mod.UpdateError as e:
+            return self._send(400, {"error": str(e)})
+        return self._send(200, {"ok": True, "config": update_mod.mask_config(cfg)})
+
+    def api_admin_update_check(self, p):
+        need_admin(p.get("token"))
+        try:
+            cfg = _update_cfg_from_payload(p)
+        except update_mod.UpdateError as e:
+            return self._send(400, {"error": str(e)})
+        try:
+            res = update_mod.Updater(HERE, UPDATE_DIR, **cfg).check(app_ver())
+        except update_mod.UpdateError as e:
+            return self._send(200, {"ok": False, "error": str(e), "current_version": app_ver()})
+        return self._send(200, res)
+
+    def api_admin_update_apply(self, p):
+        need_admin(p.get("token"))
+        try:
+            _update_cfg_from_payload(p)
+        except update_mod.UpdateError as e:
+            return self._send(400, {"error": str(e)})
+        if not _update_job_start("apply", force=bool(p.get("force"))):
+            return self._send(409, {"error": "已有更新任务正在进行，请稍候再试"})
+        return self._send(200, {"ok": True, "job": _update_job_snapshot()})
+
+    def api_admin_update_rollback(self, p):
+        need_admin(p.get("token"))
+        if not _update_job_start("rollback"):
+            return self._send(409, {"error": "已有更新任务正在进行，请稍候再试"})
+        return self._send(200, {"ok": True, "job": _update_job_snapshot()})
 
     def api_backup_restore(self, p):
         need_admin(p.get("token"))
@@ -7620,11 +7879,21 @@ def main():
     print(f"[INFO] userdb = {USERS_DB_PATH}")
     threading.Thread(target=_backup_loop, daemon=True).start()   # 每日 0 点自动快照用户库
     print(f"[INFO] 打开浏览器访问:  http://127.0.0.1:{PORT}")
+    global _SERVER
     srv = _Server(("0.0.0.0", PORT), Handler)
+    _SERVER = srv
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n[INFO] 已停止")
+    finally:
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+    if _RESTART_REQUESTED and os.environ.get("KAOGONG_UPDATE_NO_RESTART") != "1":
+        print("[INFO] 应用更新完成，正在重启服务…")
+        _reexec_server()
 
 
 class _Server(ThreadingHTTPServer):
