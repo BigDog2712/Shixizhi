@@ -5,6 +5,23 @@
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)：`主版本.次版本.修订号`。
 本文件记录每个版本的**用户可感知变化**、**问题根因**与**升级注意事项**。
 
+## re1.3.10 — 2026-12-30
+
+### 新增 / 优化 / 修复（构建号 shixizhi-1.0.0-preview.20261230g）：学习提前交卷未作答题退回题库、只统计做完的题
+
+```text
+新增：学习或练习中提前交卷时，未作答的题目会自动退回题库，下次练习新题仍可抽到。
+优化：提前交卷后的练习报告、正确率、各模块统计与今日回溯只统计已作答的题目，题数与答题用时都按已答题计算。
+修复：提前交卷时未作答的题仍计入正确率分母、留在本组记录并占着「已做」名单的问题已修复。
+刷新页面即可生效。
+```
+
+- **问题根因**：学习/练习的先答后对模式（mode 非 exam）里，抽题时整组题目被写入 `practice_items` 骨架并加入前端 `kg_seen`（账号偏好 `prefs.seen`）；提前交卷时 `deferredSubmit()` 把整组（含未答）都放进 `S.report.results`，`renderReport()` 的正确率分母 `gradedRows.length` 与各模块统计也把未答算进去；`/api/practice/mark` 还会为未答题写一条 `choice=''`/`graded_at=NULL` 的占位行，组大小与今日回溯的 `n` 仍按原题量显示。结果未答题虽然不进记忆曲线，却拉低报告正确率、占着本组题位，且因在 `seen` 里抽新题时被排除。
+- **前端交卷**（`static/app.js` `deferredSubmit`）：非模考只对已作答队列 `doneQueue` 拉取整份卡片并生成 `results`（模考仍按整卷，未答照旧展示）；确认框改为说明「未作答的 N 题会自动退回题库，只统计已作答的 M 题」；一题未答时拦截并提示先作答或「放弃」；交卷 `markPractice` 带 `return_unanswered: 1`，成功后按服务端返回的 `returned` 从本机 `kg_seen` 摘掉这些题并 `cloudSchedule()` 同步；`S.report.returned` 供报告展示说明。
+- **报告**（`renderReport`）：`results` 只含已答题，正确率、一共/答对/答错、各模块统计与总用时自然只算做完的题；非模考且无未答时不再显示「未答」格子；有退回时显示「未作答的 N 题已自动退回题库，不计入本次题数、正确率与学习记录」。
+- **服务端**（`/api/practice/mark`，`finish=1` 且带 `return_unanswered`）：仅对 `mode != 'exam'` 生效。按 `IFNULL(dropped,0)=0 AND TRIM(IFNULL(choice,''))='' AND graded_at IS NULL` 找出本组未作答占位行并删除，已作答/已判分/已丢弃的行绝不删；把 `practice_groups.size` 更新为剩余有效题数，使今日回溯的题数/已答/正确率只统计做完的题；同时从账号 `prefs.seen` 摘掉退回的 qid（返回给前端 `returned` 列表，跨设备也不再把它们当已做）。`srs` 不动：未作答题本来就保持未学/原进度。模考不传该参数，口径与原来一致。
+- **测试**：新增 `tests/test_unanswered_return.py`：前端 `deferredSubmit`/`renderReport` 静态契约，加上从 `server.py` 用 AST 取真实 `api_practice_mark` 在内存 SQLite 上跑通三组用例——练习提前交卷删未答占位行/更新组题数/摘 `seen`/返回 `returned`，模考保留未答占位行，已答与已丢弃行不被误删。版本同步至 `shixizhi-1.0.0-preview.20261230g`（`index.html` 4 处、`app.js` 的 `APP_VER`、`server.py` 公告与各测试版本断言）。
+
 ## re1.3.9 — 2026-12-30
 
 ### 新增 / 优化 / 修复（构建号 shixizhi-1.0.0-preview.20261230f）：资料分析按组复习、复习范围勾选多选与计时时长调整

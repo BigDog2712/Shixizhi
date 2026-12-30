@@ -7,7 +7,7 @@
    旧版页面被浏览器 / CDN 边缘节点用 max-age=86400 强缓存，导致"改了代码但打开还是旧界面"。
    这里让脚本核对页面里的版本标记：不一致就一次性跳到带版本号的新地址，
    绕过浏览器与边缘节点的两层缓存。kg_healed 防止极端情况下死循环。 */
-const APP_VER = 'shixizhi-1.0.0-preview.20261230f';
+const APP_VER = 'shixizhi-1.0.0-preview.20261230g';
 let HEALING = false;
 (function selfHeal() {
   try {
@@ -4830,11 +4830,24 @@ function renderDeferredAct() {
   document.getElementById('dq-submit').onclick = () => deferredSubmit(false);
 }
 
-/* 交卷：批量取答案判分 → 写入记忆曲线（对→一般 / 错或未答→忘记）→ 生成报告 */
+/* 交卷：批量取答案判分 → 写入记忆曲线（对→一般 / 错或未答→忘记）→ 生成报告
+   学习/练习提前交卷时：未作答的题自动退回题库，报告与统计只算做完的题；模考保持原口径。 */
 async function deferredSubmit(force) {
   const S = state.session; if (!S || S.submitted) return;
-  const unanswered = S.queue.filter(c => !S.answers[c.id]).length;
-  if (!force && unanswered && !confirm(`还有 ${unanswered} 题未作答。未作答的题只记为「未答」，不计入正确率，也不会进入复习计划。确定交卷吗？`)) return;
+  const isExam = S.mode === 'exam';
+  const doneQueue = S.queue.filter(c => S.answers[c.id]);
+  const unansweredQueue = S.queue.filter(c => !S.answers[c.id]);
+  const unanswered = unansweredQueue.length;
+  if (!isExam && !doneQueue.length) {
+    alert('还没有作答任何题目。先做几题再交卷；不想做了可以点右上角「放弃」。');
+    return;
+  }
+  if (!force && unanswered) {
+    const tip = isExam
+      ? `还有 ${unanswered} 题未作答。未作答的题只记为「未答」，不计入正确率，也不会进入复习计划。确定交卷吗？`
+      : `还有 ${unanswered} 题未作答。未作答的 ${unanswered} 题会自动退回题库，不计入本组题数、正确率与学习记录；本次只统计已作答的 ${doneQueue.length} 题。确定交卷吗？`;
+    if (!confirm(tip)) return;
+  }
   stopLimitTimer();
   const cur = S.queue[S.idx];
   if (cur) S.spent[cur.id] = Math.max(S.spent[cur.id] || 0, qElapsed(S));
@@ -4842,10 +4855,12 @@ async function deferredSubmit(force) {
   stopExamCountdown();
   captureInk();                       // 交卷即本组结束，笔迹随之清除
   loading('判分中…');
+  // 学习/练习只给已作答的题判分与出报告；模考仍覆盖整卷（未答按未答展示）。
+  const targetQueue = isExam ? S.queue : doneQueue;
   try {
     // 逐题解析要整份卡片。模考一次 130+ 题，不能一口气并发 130 个请求：
     // 网关与线程池都吃不消（会出现个别题判分失败）。用 6 个并发的小池子慢慢拉。
-    const todo = S.queue.filter(c => !S.fulls[c.id]);
+    const todo = targetQueue.filter(c => !S.fulls[c.id]);
     let cursor = 0;
     const worker = async () => {
       while (cursor < todo.length) {
@@ -4856,7 +4871,7 @@ async function deferredSubmit(force) {
     };
     await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker));
   } catch (e) { S.submitted = false; return fatal('判分失败，请检查网络后重试：' + e); }
-  const results = S.queue.map(c => {
+  const results = targetQueue.map(c => {
     const f = S.fulls[c.id], chosen = S.answers[c.id] || '';
     const gradable = /^[A-F]$/i.test(String(f.answer || '').trim());
     const right = !!(gradable && chosen && chosen.toUpperCase() === String(f.answer).trim().toUpperCase());
@@ -4872,12 +4887,23 @@ async function deferredSubmit(force) {
   // 一直没自评的题，在离开报告/关页面时按默认强度补写，保证智能复习与错题本不漏记。
   // 回溯：交卷这一刻的选择就是「对答案时的状态」，一次性落库，之后再自评也不会改它。
   // skip=1 的题只留「这一组有它、当时没答」的痕迹，不写判分时间，不计入今日题数与正确率。
-  await markPractice(S, results.map((r, i) => ({
+  const markOpt = { finish: 1, total_ms: Math.round(allElapsed(S) || 0) };
+  if (!isExam) markOpt.return_unanswered = 1;   // 未作答的题由服务端退回题库（删占位行 + 清已做清单）
+  const markRes = await markPractice(S, results.map(r => ({
     qid: r.card.qid, choice: r.chosen || '', correct: r.right ? 1 : 0,
     skip: !r.chosen || !r.gradable ? 1 : 0,
     timeout: (S.timeouts && S.timeouts[r.card.id]) ? 1 : 0,
-    ms: r.ms || 0, pos: i + 1,
-  })), { finish: 1, total_ms: Math.round(allElapsed(S) || 0) });
+    ms: r.ms || 0, pos: S.queue.indexOf(r.card) + 1,
+  })), markOpt);
+  // 未作答的题回到题库：本机「近期已做过」缓存也摘掉，否则下次抽新题仍会被排除。
+  if (!isExam && unanswered) {
+    const gone = new Set(((markRes && markRes.returned) || []).map(String));
+    if (!gone.size) unansweredQueue.forEach(c => gone.add(String(c.qid)));
+    if (gone.size) {
+      try { localStorage.setItem('kg_seen', JSON.stringify(loadSeen().filter(q => !gone.has(String(q))))); } catch (e) { }
+      try { cloudSchedule(); } catch (e) { }
+    }
+  }
   const scoredRows = results.filter(r => r.gradable && r.chosen);
   S.tally = {
     done: scoredRows.length,
@@ -4885,6 +4911,7 @@ async function deferredSubmit(force) {
     wrong: scoredRows.filter(r => !r.right).length,
   };
   S.report = { results, gradeFail: 0, submittedAt: new Date(), totalMs: allElapsed(S) };
+  if (!isExam && unanswered) S.report.returned = unanswered;
   // 标准答案未齐的整卷只保存作答流水；不生成错误的 0 分模考历史。
   const gradableN = results.filter(r => r.gradable).length;
   if (S.mode === 'exam' && gradableN === results.length) {
@@ -6060,12 +6087,13 @@ function renderReport(sessionOverride, archiveCtx) {
     <section class="card">
       <h2 class="rp-h">考试情况</h2>
       ${isExam ? '<p class="sub" style="margin:0 0 10px">本报告显示答题正确率；行测官方未公开统一的逐题赋分换算规则，因此不生成或改写标准分。</p>' : ''}
+      ${R.returned ? `<p class="sub" style="margin:0 0 10px">未作答的 ${R.returned} 题已自动退回题库，不计入本次题数、正确率与学习记录。</p>` : ''}
       ${ungraded ? `<p class="rp-warn">${ungraded} 题暂无标准答案，已保存你的作答；这些题不计对错和复习计划。补充答案后即可重新核分。</p>` : ''}
       <div class="rp-stats">
         <div><span>一共</span><b class="c-brand">${total}<small>题</small></b></div>
         <div><span>答对</span><b class="c-ok">${right}<small>题</small></b></div>
         <div><span>答错</span><b class="c-bad">${wrong}<small>题</small></b></div>
-        <div><span>${ungraded ? '待核对' : '未答'}</span><b class="c-muted">${ungraded}${ungraded ? '<small>题</small>' : `<small>${unanswered} 题</small>`}</b></div>
+        ${isExam || unanswered ? `<div><span>${ungraded ? '待核对' : '未答'}</span><b class="c-muted">${ungraded}${ungraded ? '<small>题</small>' : `<small>${unanswered} 题</small>`}</b></div>` : ''}
         <div><span>总用时</span><b class="c-brand">${fmtDur(spentMs)}</b></div>
       </div>
       ${Object.entries(byMod).map(([k, m]) => `

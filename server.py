@@ -2058,9 +2058,9 @@ def get_setting(key, default=None):
 
 
 APP_RELEASE_VERSION = app_ver()
-APP_RELEASE_NOTES = ("新增：资料分析复习按材料 5 题整组出题，同一材料整组连续复习，计时复习可选择 5 至 60 分钟；管理员可在设置页检查并一键更新到 GitHub 仓库最新版本，自动校验、备份并重启生效。\n"
-"优化：复习范围改为按模块或按大类勾选多选，勾选项紧凑排列，今日待复习与错题池数量同步按所选范围统计。\n"
-"修复：选择复习范围后，今日待复习数量仍按全库统计、与当前范围不一致的问题已修复；未标注地区的题目题头不再显示问号，材料图片与图表统一为圆角；四海资料分析 600 题中因解析扫描识别不完整导致公式缺失、文字错乱的题目已恢复为完整解析。\n"
+APP_RELEASE_NOTES = ("新增：学习或练习中提前交卷时，未作答的题目会自动退回题库，下次练习新题仍可抽到。\n"
+"优化：提前交卷后的练习报告、正确率、各模块统计与今日回溯只统计已作答的题目，题数与答题用时都按已答题计算。\n"
+"修复：提前交卷时未作答的题仍计入正确率分母、留在本组记录并占着「已做」名单的问题已修复。\n"
 "刷新页面即可生效。")
 
 
@@ -5541,6 +5541,7 @@ class Handler(BaseHTTPRequestHandler):
         deferred = bool(group and group["mode"] == "exam" and group["answer_mode"] == "deferred")
         finish = bool(p.get("finish"))
         ts = now()
+        returned = []
         with _LOCK:
             for it in items[:400]:
                 qid = str(it.get("qid") or "").strip()
@@ -5580,11 +5581,46 @@ class Handler(BaseHTTPRequestHandler):
                                   pos=CASE WHEN excluded.pos>0 THEN excluded.pos ELSE practice_items.pos END""",
                              (gid, uid, qid, pos, choice, ans, correct, timeout, ms, graded, answered_at))
             if finish:
+                if p.get("return_unanswered") and group and group["mode"] != "exam":
+                    # 学习/练习里提前交卷：没作答的题自动退回题库——删掉本组里这些题的占位行，
+                    # 让本组题数、正确率与回溯只保留已做完的题；同时从「近期已做」清单摘掉，
+                    # 下次练习新题还能抽到它们。已作答（choice 非空）或已判分的行绝不删除。
+                    gone_rows = q_all("""SELECT qid FROM practice_items
+                                          WHERE gid=? AND uid=? AND IFNULL(dropped,0)=0
+                                            AND TRIM(IFNULL(choice,''))='' AND graded_at IS NULL""",
+                                      (gid, uid))
+                    returned = [str(r["qid"]) for r in gone_rows if r.get("qid")]
+                    if returned:
+                        for ch in _chunks(returned, 150):
+                            db().execute("""DELETE FROM practice_items
+                                             WHERE gid=? AND uid=? AND IFNULL(dropped,0)=0
+                                               AND TRIM(IFNULL(choice,''))='' AND graded_at IS NULL
+                                               AND qid IN (%s)""" % ",".join("?" * len(ch)),
+                                         (gid, uid, *ch))
+                        left = q_one("""SELECT COUNT(*) n FROM practice_items
+                                         WHERE gid=? AND IFNULL(dropped,0)=0""", (gid,)) or {}
+                        db().execute("UPDATE practice_groups SET size=? WHERE gid=? AND uid=?",
+                                     (int(left.get("n") or 0), gid, uid))
+                        try:
+                            raw = get_user_setting(uid, "prefs")
+                            if raw:
+                                pf = json.loads(raw) or {}
+                                seen = [str(x) for x in (pf.get("seen") or [])]
+                                gone = set(returned)
+                                keep = [q for q in seen if q not in gone]
+                                if len(keep) != len(seen):
+                                    pf["seen"] = keep
+                                    set_user_setting(uid, "prefs", json.dumps(pf, ensure_ascii=False))
+                        except Exception as e:
+                            print("[practice] 退回未作答题时清理已做清单失败:", e)
                 db().execute("""UPDATE practice_groups SET state='done', ended=?, total_ms=?
                                 WHERE gid=? AND uid=?""",
                              (ts, max(0, _int(p.get("total_ms"), 0)), gid, uid))
             db().commit()
-        return self._send(200, {"ok": True})
+        out = {"ok": True}
+        if returned:
+            out["returned"] = returned
+        return self._send(200, out)
 
     def api_practice_regrade(self, p):
         """对本人已交卷的先答后对模考组，用当前题库答案补核并归档成绩。"""
